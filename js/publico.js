@@ -1,5 +1,6 @@
 // Vista pública del torneo.
 import { iniciarDatos } from './datos.js';
+import { soltarCuandoNadieMira } from './pausa.js';
 import { MODO } from './db.js';
 import {
   cfg, calcularTabla, calcularGoleadores, calcularValla, leyendaZonas, textoDesempate, fechasOrdenadas, fechaEnCurso,
@@ -28,7 +29,6 @@ const estado = {
   fechaId: null,      // null = la fecha en curso
   equipoId: null,
   D: null,
-  sinConexion: false,
   desdeCache: false,
 };
 
@@ -66,8 +66,8 @@ function render() {
   $('#subtitulo').textContent = c.subtitulo || '';
   document.title = `${c.nombre || 'Nocturno Comercial'} · C.D. Mitre`;
 
+  // Sin avisos de conexión: si no hay señal, se ven los últimos datos guardados, sin decir nada.
   const bandas = [];
-  if (estado.sinConexion) bandas.push('<div class="banda sin-conexion" role="status">Sin conexión. Estás viendo los últimos datos guardados.</div>');
   if (MODO === 'demo') bandas.push('<div class="banda prueba">Modo de prueba: los datos quedan guardados solo en este navegador.</div>');
   $('#bandas').innerHTML = bandas.join('');
 
@@ -100,10 +100,12 @@ function vistaTabla(D) {
   const c = cfg(D);
   const t = calcularTabla(D);
   if (!t.length) return '<div class="tarjeta"><div class="vacio">Todavía no hay equipos cargados.</div></div>';
+  const marca = (f) => (f.descalificado ? '<span class="marca-tabla desc">Descalificado</span>'
+    : f.aDefinirPorSorteo ? '<span class="marca-tabla">A definir por sorteo</span>' : '');
   const filas = t.map((f) => `
-    <div class="t-fila">
+    <div class="t-fila${f.descalificado ? ' descalificado' : ''}">
       <span><span class="pos ${f.zona || ''}">${f.pos}</span></span>
-      <span class="eq">${escudo(f, 18)}<span>${esc(f.nombre)}</span></span>
+      <span class="eq">${escudo(f, 18)}<span class="nombre-tabla"><span>${esc(f.nombre)}</span>${marca(f)}</span></span>
       <span class="num">${f.pj}</span><span class="num">${f.g}</span><span class="num">${f.e}</span><span class="num">${f.p}</span>
       <span class="num">${f.gf}</span><span class="num">${f.gc}</span>
       <span class="num dg">${f.dg > 0 ? '+' : ''}${f.dg}</span>
@@ -160,7 +162,7 @@ function detalleEquipo(D, f) {
     if (!fila) { fila = { nombre: String(t.jugador_nombre).trim(), goles: 0 }; filasJug.push(fila); }
     fila[t.tipo] = (fila[t.tipo] || 0) + 1;
   }
-  const cuentaTarjetas = (j) => ['amarilla', 'roja'].filter((x) => j[x])
+  const cuentaTarjetas = (j) => ['amarilla', 'doble_amarilla', 'roja'].filter((x) => j[x])
     .map((x) => `<span class="cuenta-tarjetas">${icoTarjeta(x)}${j[x]}</span>`).join('');
   filasJug.sort((a, b) => b.goles - a.goles || a.nombre.localeCompare(b.nombre, 'es'));
 
@@ -302,7 +304,7 @@ function granFinalHTML(p, eqs, c, proyeccion) {
       <span class="tit">${p.ronda === 'final' ? 'FINAL' : 'GRAN FINAL'}</span>
       <div class="vs">${lado('local')}${centro}${lado('visitante', true)}</div>
       ${cuando}${campeon}
-      <small>En los cruces, si empatan se define por penales.</small>
+      <small>Si empatan, se define por penales: 5 por equipo y después uno y uno.</small>
     </section>`;
 }
 
@@ -364,7 +366,7 @@ function vistaPlayoff(D) {
     ${podioHTML}
     ${normales ? `<section class="tarjeta pad" style="gap:10px">${normales}</section>` : ''}
     ${gran}
-    ${!gran ? '<p class="pie">En los cruces, si empatan se define por penales.</p>' : ''}`;
+    ${!gran ? '<p class="pie">Si empatan, se define por penales: 5 por equipo y después uno y uno.</p>' : ''}`;
 }
 
 // ── Eventos ────────────────────────────────────────────────
@@ -405,10 +407,18 @@ iniciarDatos({
     estado.desdeCache = !!info.desdeCache;
     render();
   },
-  alEstado(e) {
-    estado.sinConexion = e === 'sin_conexion';
-    render();
-  },
+}).then((almacen) => {
+  const pausa = soltarCuandoNadieMira(almacen);
+  // Botón de actualizar: trae los datos, reabre el canal y reinicia el contador de inactividad.
+  const btn = $('#actualizar');
+  btn.addEventListener('click', async () => {
+    if (btn.classList.contains('girando')) return;
+    btn.classList.add('girando');
+    pausa.reiniciar();
+    // Gira al menos una vuelta, para que se note aunque los datos lleguen al instante.
+    await Promise.all([almacen.actualizar(), new Promise((r) => setTimeout(r, 700))]);
+    btn.classList.remove('girando');
+  });
 }).catch((err) => {
   console.warn('[torneo]', err);
   $('#contenido').innerHTML = '<div class="tarjeta"><div class="vacio">No pudimos cargar el torneo. Probá de nuevo en un rato.</div></div>';

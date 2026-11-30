@@ -5,6 +5,8 @@ import {
   cfg, calcularTabla, calcularGoleadores, fechasOrdenadas, fechaEnCurso, esReprogramado, libresDeFecha, SIN_IDENTIFICAR,
   armarCruces, resolverCruces, hayPlayoff, primeraFaseTerminada, ganadorPartido, NOMBRE_DESEMPATE, NOMBRE_RONDA,
   nombreCruce, tieneResultado, CONFIG_DEFECTO, parsearOrigen,
+  calcularSanciones, suspendidoPara, suspendidosProximaFecha, gruposParaSorteo, equiposParaDescalificar,
+  resultadoSinJugadores, marcadorOficial, pesos, NOMBRE_TARJETA, claveJugadorDe,
 } from './calculos.js';
 import {
   armarFixture, armarPlayoff, moverFecha, puedeRegenerarFixture, itemsDeFecha, estadoSorteo, plantillaFixture, diasDeJuego,
@@ -14,7 +16,7 @@ import { protegerSalida } from './salida.js';
 import { elegirJugador } from './elegir-jugador.js';
 import {
   ICONO, escudo, mapaEquipos, nombreLado, aviso, dialogo, confirmar, hayPenales, lineaPartido, extrasPartido, filaActividad,
-  libresHTML, selectorFecha,
+  libresHTML, selectorFecha, icoTarjeta, textoFinAnticipado,
 } from './ui.js';
 import {
   placaPartido, placaFecha, placaTabla, placaGoleadores, placaProxima, placaPlayoff, archivoDePlaca, compartirArchivo, TIPOS_PLACA,
@@ -55,8 +57,8 @@ const estado = {
 
 const D = () => almacen.D;
 const soyAdmin = () => !!estado.yo && estado.yo.rol === 'admin';
-/** El cargador usa Resultados, Fixture y Equipos. Formato y Usuarios, solo admin. */
-const puedeVer = (vista) => soyAdmin() || ['resultados', 'fixture', 'equipos'].includes(vista);
+/** El cargador usa Resultados, Fixture, Equipos y ve Sanciones (sin editar). Formato y Usuarios, solo admin. */
+const puedeVer = (vista) => soyAdmin() || ['resultados', 'fixture', 'equipos', 'sanciones'].includes(vista);
 const nombreDe = (userId) => (userId && estado.nombres[userId]) || null;
 
 // ── Guardado ───────────────────────────────────────────────
@@ -132,6 +134,7 @@ const MENU = [
   ['resultados', 'Resultados', ICONO.resultados],
   ['fixture', 'Fixture', ICONO.calendario],
   ['equipos', 'Equipos', ICONO.equipos],
+  ['sanciones', 'Sanciones', ICONO.tarjeta],
   ['formato', 'Formato', ICONO.formato],
   ['usuarios', 'Usuarios', ICONO.usuarios],
 ];
@@ -155,7 +158,7 @@ function esqueleto() {
 
 function pintarCabecera() {
   if (!almacen) return;
-  const titulos = { resultados: soyAdmin() ? 'Panel del torneo' : 'Carga de resultados', fixture: 'Fixture y días', equipos: 'Equipos', formato: 'Formato del torneo', usuarios: 'Usuarios' };
+  const titulos = { resultados: soyAdmin() ? 'Panel del torneo' : 'Carga de resultados', fixture: 'Fixture y días', equipos: 'Equipos', sanciones: 'Sanciones', formato: 'Formato del torneo', usuarios: 'Usuarios' };
   const c = cfg(D());
   let sub = c.nombre;
   if (estado.vista === 'resultados') {
@@ -172,6 +175,8 @@ function pintarCabecera() {
     sub = hayPlayoff(D()) ? 'El playoff ya está armado' : 'Se puede cambiar hasta que se arme el playoff';
   } else if (estado.vista === 'usuarios') {
     sub = 'Quién puede cargar datos del torneo';
+  } else if (estado.vista === 'sanciones') {
+    sub = soyAdmin() ? 'Amarillas acumuladas y suspensiones' : 'Amarillas y suspensiones · solo para ver';
   }
   const cab = document.getElementById('cab');
   if (!cab) return;
@@ -209,7 +214,7 @@ function render() {
   renderPendiente = false;
   pintarCabecera();
   if (!puedeVer(estado.vista)) estado.vista = 'resultados';
-  const vistas = { resultados: vistaResultados, fixture: vistaFixture, equipos: vistaEquipos, formato: vistaFormato, usuarios: vistaUsuarios };
+  const vistas = { resultados: vistaResultados, fixture: vistaFixture, equipos: vistaEquipos, sanciones: vistaSanciones, formato: vistaFormato, usuarios: vistaUsuarios };
   document.getElementById('contenido').innerHTML = vistas[estado.vista]();
 }
 
@@ -267,6 +272,7 @@ function vistaResultados() {
   const items = itemsDeFecha(D(), f);
   const filas = items.map((it) => (it.tipo === 'actividad' ? filaActividad(it) : filaResultado(it, f, eqs))).join('');
   return `
+    ${avisosReglamento()}
     ${tarjetaDestacada(items.filter((x) => x.tipo === 'partido'), eqs)}
     <section class="tarjeta" aria-label="Partidos de la fecha">
       <div class="tarjeta-cab seccion">Todos los partidos de la fecha</div>
@@ -292,7 +298,7 @@ function resumenCarga(p) {
   const goles = D().goles.filter((g) => g.partido_id === p.id).length;
   const tarj = (D().tarjetas || []).filter((t) => t.partido_id === p.id);
   const am = tarj.filter((t) => t.tipo === 'amarilla').length;
-  const ro = tarj.filter((t) => t.tipo === 'roja').length;
+  const ro = tarj.filter((t) => t.tipo === 'roja' || t.tipo === 'doble_amarilla').length;
   const partes = [];
   if (nombre) partes.push(p.estado === 'en_juego' ? `Lo está cargando ${nombre}` : `Cargó ${nombre}`);
   if (goles) partes.push(plural(goles, 'gol', 'goles'));
@@ -314,8 +320,26 @@ function filaResultado(p, f, eqs) {
     <button class="partido partido-btn" data-accion="abrir-partido" data-id="${p.id}">
       ${lineaPartido(p, f, eqs)}
       ${resumen || accion ? `<span class="p-carga"><span class="resumen">${esc(resumen)}</span>${accion}</span>` : ''}
-      ${extrasPartido(p, f)}
+      ${extrasPartido(p, f, eqs)}
     </button>`;
+}
+
+/**
+ * Avisos del reglamento arriba de Resultados (solo admin):
+ * empatados en todo que necesitan el sorteo, y equipos que no se presentaron 2 veces.
+ */
+function avisosReglamento() {
+  if (!soyAdmin()) return '';
+  const res = [];
+  if (gruposParaSorteo(calcularTabla(D())).length) {
+    res.push(`<div class="alerta" role="status"><b>Hay equipos empatados en todo. Cargá el resultado del sorteo.</b>
+      <button class="btn" style="margin-top:8px;width:100%" data-accion="cargar-sorteo">Cargar el sorteo</button></div>`);
+  }
+  for (const e of equiposParaDescalificar(D())) {
+    res.push(`<div class="alerta" role="status">${esc(e.nombre)} no se presentó ${e.veces === 2 ? '2 veces' : `${e.veces} veces`}: según el reglamento queda descalificado.
+      <button class="btn" style="margin-top:8px;width:100%" data-accion="ver-equipo" data-id="${e.id}">Ir al equipo</button></div>`);
+  }
+  return res.join('');
 }
 
 /** "Hoy", "Mañana" o el día. */
@@ -408,12 +432,15 @@ function vistaCarga(p) {
         ${p.estado === 'programado' ? `<button class="btn grande secundario" data-accion="carga-directa">Cargar el resultado directo</button>
           <p class="ayuda">Para un partido ya jugado: ponés los goles, los autores y las tarjetas, y lo guardás de una. No hace falta empezarlo ni terminarlo.</p>` : ''}
         ${p.estado === 'programado' ? '<button class="btn peligro" data-accion="suspender">Suspender partido</button>' : ''}
+        ${botonesNoPresento(L, V)}
         <p class="ayuda">Para cambiar el día o la hora, andá a Fixture.</p>
       </section>`;
   }
 
-  // En el modo corrección el partido sigue "finalizado", pero se puede editar todo.
-  const fin = p.estado === 'finalizado' && !corr;
+  // En el modo corrección el partido sigue "finalizado", pero se puede editar todo
+  // (menos un partido dado por no presentado: ahí los goles no cuentan; se deshace con "Borrar resultado").
+  const fin = (p.estado === 'finalizado' && !corr) || (p.estado === 'finalizado' && !!p.no_presentado);
+  const finAnticipado = textoFinAnticipado(p, eqs);
   const goles = D().goles.filter((g) => g.partido_id === p.id).sort((a, b) => (a.minuto ?? 999) - (b.minuto ?? 999) || String(a.created_at).localeCompare(String(b.created_at)));
   // El marcador sale de los goles: "+" agrega un gol de ese equipo y "−" quita el último.
   const golesDe = (eq) => goles.filter((x) => x.equipo_id === eq.id).length;
@@ -438,6 +465,10 @@ function vistaCarga(p) {
         <span class="ayuda" style="text-align:right">${esc(titulo)}</span>
       </div>
       <div class="marcador-adm">${lado('local', L)}${lado('visitante', V)}</div>
+      ${finAnticipado ? `<div class="alerta" role="status"><b>${esc(finAnticipado)}.</b> ${p.no_presentado
+        ? `Se le dio el partido 1 a 0 a ${esc(eqs.get(p.no_presentado === L.id ? V.id : L.id)?.nombre || '')}. Los goles cargados no cuentan.`
+        : `Resultado oficial: ${esc(L.nombre)} ${p.goles_local ?? 0} – ${p.goles_visitante ?? 0} ${esc(V.nombre)}.`}
+        ${soyAdmin() ? ' Para deshacerlo, usá "Borrar resultado".' : ''}</div>` : ''}
       ${directo ? '<p class="ayuda">Todavía no se ve en la web: aparece cuando tocás "Guardar resultado".</p>' : ''}
       ${penales ? `
         <div style="border-top:1px solid var(--borde);padding-top:12px;display:flex;flex-direction:column;gap:8px">
@@ -478,11 +509,22 @@ function vistaCarga(p) {
         ? (soyAdmin() ? `<button class="btn grande" data-accion="corregir">${LAPIZ}Corregir resultado</button>` : '<p class="ayuda" style="text-align:center">Para corregir un partido terminado, avisale a un admin.</p>')
         : `<button class="btn grande primario" data-accion="terminar">${directo ? 'Guardar resultado' : 'Terminar partido'}</button>`}
       ${directo ? '' : `<button class="btn grande" data-accion="placa-partido">${ICONO.compartir}Compartir placa del resultado</button>`}
+      ${p.estado === 'finalizado' ? '' : '<button class="btn" data-accion="sin-jugadores">Terminar por falta de jugadores</button>'}
       ${p.estado === 'finalizado' || directo ? '' : '<button class="btn peligro" data-accion="suspender">Suspender partido</button>'}
+      ${p.estado === 'finalizado' ? '' : botonesNoPresento(L, V)}
       ${soyAdmin() && (p.estado === 'finalizado' || p.estado === 'en_juego' || (directo && tieneCargaDirecta(p)))
         ? `<button class="btn peligro" data-accion="borrar-resultado">${ICONO.borrar}Borrar resultado</button>
            <p class="ayuda" style="text-align:center">Borra goles, tarjetas y marcador: el partido queda como si no se hubiera jugado.</p>`
         : ''}
+    </div>`;
+}
+
+/** "No se presentó [Equipo]": solo admin, antes de que el partido termine. */
+function botonesNoPresento(L, V) {
+  if (!soyAdmin()) return '';
+  return `<div style="display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--borde);padding-top:10px">
+      ${[L, V].map((e) => `<button class="btn peligro" data-accion="no-presento" data-equipo="${e.id}">No se presentó ${esc(e.nombre)}</button>`).join('')}
+      <p class="ayuda">Si a los 15 minutos de tolerancia no tiene 5 jugadores, pierde 1 a 0.</p>
     </div>`;
 }
 
@@ -501,12 +543,12 @@ function seccionTarjetas(p, L, V, fin) {
     <section class="tarjeta pad" style="gap:10px">
       <span style="font-weight:700">Tarjetas</span>
       ${lista.length ? lista.map((x) => {
-        const cuerpo = `<span class="ico-tarjeta ${x.tipo}" role="img" aria-label="${x.tipo === 'roja' ? 'Roja' : 'Amarilla'}"></span>
+        const cuerpo = `${icoTarjeta(x.tipo)}
           ${escudo(eqs.get(x.equipo_id), 22)}
-          <span class="n">${esc(x.jugador_nombre)}${x.minuto !== null && x.minuto !== undefined ? ` <small>${x.minuto}'</small>` : ''}</span>`;
+          <span class="n">${esc(x.jugador_nombre)}${x.tipo === 'doble_amarilla' ? ' <small>(doble amarilla, expulsado)</small>' : ''}${x.minuto !== null && x.minuto !== undefined ? ` <small>${x.minuto}'</small>` : ''}</span>`;
         return fin
           ? `<div class="gol-item">${cuerpo}</div>`
-          : `<button class="gol-item editable" data-accion="editar-tarjeta" data-id="${x.id}" aria-label="Editar ${x.tipo} de ${esc(x.jugador_nombre)}">${cuerpo}<span class="editar">${LAPIZ}</span></button>`;
+          : `<button class="gol-item editable" data-accion="editar-tarjeta" data-id="${x.id}" aria-label="Editar ${esc((NOMBRE_TARJETA[x.tipo] || '').toLowerCase())} de ${esc(x.jugador_nombre)}">${cuerpo}<span class="editar">${LAPIZ}</span></button>`;
       }).join('') : '<span class="ayuda">Sin tarjetas.</span>'}
       ${fin ? '' : `
       <div class="tarjetas-equipos">
@@ -514,6 +556,7 @@ function seccionTarjetas(p, L, V, fin) {
           <span class="eq">${escudo(e, 20)}<span>${esc(e.nombre)}</span></span>
           <button class="btn" data-accion="nueva-tarjeta" data-equipo="${e.id}" data-tipo="amarilla" aria-label="Amarilla para ${esc(e.nombre)}"><span class="ico-tarjeta amarilla" aria-hidden="true"></span>Amarilla</button>
           <button class="btn" data-accion="nueva-tarjeta" data-equipo="${e.id}" data-tipo="roja" aria-label="Roja para ${esc(e.nombre)}"><span class="ico-tarjeta roja" aria-hidden="true"></span>Roja</button>
+          <button class="btn doble" data-accion="nueva-tarjeta" data-equipo="${e.id}" data-tipo="doble_amarilla" aria-label="Segunda amarilla (expulsión) para ${esc(e.nombre)}"><span class="ico-tarjeta doble" aria-hidden="true"></span>Segunda amarilla (expulsión)</button>
         </div>`).join('')}
       </div>`}
     </section>`;
@@ -530,6 +573,11 @@ function datoJugador(tipo, j) {
     const n = D().goles.filter((g) => !g.en_contra && suyo(g)).length;
     return n ? plural(n, 'gol', 'goles') : '';
   }
+  if (tipo === 'doble_amarilla') {
+    // Para la segunda amarilla, lo que importa es si ya tiene una en este partido
+    const p = partidoActual();
+    return p && (D().tarjetas || []).some((t) => t.partido_id === p.id && t.tipo === 'amarilla' && suyo(t)) ? 'Amarilla en este partido' : '';
+  }
   const n = (D().tarjetas || []).filter((t) => t.tipo === tipo && suyo(t)).length;
   return n ? plural(n, tipo, `${tipo}s`) : '';
 }
@@ -544,6 +592,13 @@ function plantelPara(tipo) {
 function ventanaJugador(p, opciones) {
   const eqs = mapaEquipos(D());
   return elegirJugador({ equipos: [eqs.get(p.local_id), eqs.get(p.visitante_id)], jugadores: plantelPara(opciones.tipo), ...opciones });
+}
+
+/** Aviso suave (no bloquea): el jugador elegido estaba suspendido para este partido. */
+function avisarSiSuspendido(p, fila) {
+  if (!fila || fila.jugador_nombre === SIN_IDENTIFICAR) return;
+  const j = suspendidoPara(D(), p, fila);
+  if (j) aviso(`Ojo: ${fila.jugador_nombre} estaba suspendido para este partido. Se guardó igual.`, 'info', 6000);
 }
 
 /** Del resultado de la ventana a jugador_id / jugador_nombre (y lo suma al plantel si se pidió). */
@@ -578,6 +633,8 @@ async function nuevoGol(equipoId) {
   if (!r) return;
   const jug = await jugadorElegido(p, r);
   const fila = { partido_id: p.id, equipo_id: r.equipoId, ...jug, en_contra: !!r.enContra && !r.sinIdentificar, minuto: r.minuto };
+  // Gol en contra: el jugador es del rival
+  avisarSiSuspendido(p, { ...jug, equipo_id: fila.en_contra ? (r.equipoId === p.local_id ? p.visitante_id : p.local_id) : r.equipoId });
   // En pantalla al instante; el marcador lo recalcula la base a partir de los goles.
   const lado = r.equipoId === p.local_id ? 'local' : 'visitante';
   p[`goles_${lado}`] = (Number(p[`goles_${lado}`]) || 0) + 1;
@@ -608,16 +665,29 @@ async function editarGol(id) {
   if (!ok) { await almacen.recargar(); render(); }
 }
 
-async function nuevaTarjeta(equipoId, tipo) {
+async function nuevaTarjeta(equipoId, tipoPedido) {
   const p = partidoActual();
-  const r = await ventanaJugador(p, { tipo, equipoId });
+  const r = await ventanaJugador(p, { tipo: tipoPedido, equipoId });
   if (!r) return;
   const jug = await jugadorElegido(p, r);
+  // Forma única de la doble amarilla: la 1ª amarilla + una fila 'doble_amarilla'.
+  // Una 2ª amarilla al mismo jugador en el mismo partido se guarda como doble amarilla.
+  let tipo = tipoPedido;
+  const clave = claveJugadorDe(D().jugadores);
+  const suyas = (D().tarjetas || []).filter((t) => t.partido_id === p.id && clave(t) === clave({ ...jug, equipo_id: r.equipoId }));
+  if (tipo === 'amarilla' && suyas.some((t) => t.tipo === 'amarilla') && !suyas.some((t) => t.tipo === 'doble_amarilla')) {
+    tipo = 'doble_amarilla';
+  }
   const fila = { partido_id: p.id, equipo_id: r.equipoId, ...jug, tipo, minuto: r.minuto };
+  avisarSiSuspendido(p, fila);
   if (!D().tarjetas) almacen.D.tarjetas = [];
   D().tarjetas.push({ ...fila, id: `tmp-${Date.now()}`, created_at: new Date().toISOString() });
   render();
-  const ok = await guardar(() => db.insertar('tarjetas', [fila]), { ok: tipo === 'roja' ? 'Roja cargada' : 'Amarilla cargada' });
+  const textos = {
+    amarilla: 'Amarilla cargada', roja: 'Roja cargada',
+    doble_amarilla: tipoPedido === 'amarilla' ? 'Era su segunda amarilla: quedó como doble amarilla (expulsión)' : 'Doble amarilla cargada (expulsión)',
+  };
+  const ok = await guardar(() => db.insertar('tarjetas', [fila]), { ok: textos[tipo] });
   if (!ok) { await almacen.recargar(); render(); }
 }
 
@@ -1029,6 +1099,7 @@ function vistaEquipos() {
           ${escudo(e, 32)}
           <span class="txt" style="font-weight:600">${esc(e.nombre)}</span>
           ${e.numero_sorteo ? `<span class="chip">Nº ${e.numero_sorteo}</span>` : ''}
+          ${e.descalificado ? '<span class="chip suspendido">Descalificado</span>' : ''}
           ${e.activo === false ? '<span class="chip susp">Inactivo</span>' : ''}
           <span class="ayuda">${n ? plural(n, 'jugador', 'jugadores') : 'Sin plantel'}</span>
         </button>`;
@@ -1078,6 +1149,27 @@ function detalleEquipo(e) {
       ${jugo
         ? '<p class="ayuda">Este equipo ya está en el fixture: no se puede borrar, solo desactivar. Un equipo inactivo no entra en un fixture nuevo.</p>'
         : '<button class="btn peligro" data-accion="borrar-equipo">Borrar el equipo</button>'}
+    </section>
+    ${seccionDescalificar(e, jugo)}`;
+}
+
+/** Descalificar (solo admin): con 2 partidos no presentados lo pide el reglamento. */
+function seccionDescalificar(e, jugo) {
+  if (!soyAdmin() || !jugo) return '';
+  const veces = D().partidos.filter((p) => p.estado === 'finalizado' && p.no_presentado === e.id).length;
+  if (e.descalificado) {
+    return `<section class="tarjeta pad" style="border:1px solid #e0b4b4">
+      <span style="font-weight:700;color:#b71c1c">Descalificado</span>
+      <p class="ayuda">Los partidos que le faltaban se dieron ganados 1 a 0 a sus rivales. En la tabla aparece con la leyenda "Descalificado" y no entra al playoff.</p>
+      <button class="btn" data-accion="quitar-descalificacion">Sacar la descalificación</button>
+    </section>`;
+  }
+  return `<section class="tarjeta pad" style="border:1px solid #e0b4b4">
+      <span style="font-weight:700;color:#b71c1c">Descalificar</span>
+      ${veces >= 2 ? `<div class="alerta">${esc(e.nombre)} no se presentó ${veces} veces: según el reglamento queda descalificado.</div>`
+        : veces === 1 ? '<p class="ayuda">No se presentó 1 vez. A la segunda, queda descalificado.</p>' : ''}
+      <p class="ayuda">Los partidos que le faltan jugar se dan ganados 1 a 0 a sus rivales. Los ya jugados quedan como están.</p>
+      <button class="btn peligro" data-accion="descalificar">Descalificar a ${esc(e.nombre)}</button>
     </section>`;
 }
 
@@ -1160,7 +1252,8 @@ function vistaFormato() {
   const desde = c.primero_modo === 'final' ? 2 : 1;
   const cruces = crucesTexto(c);
   const pendientes = D().partidos.filter((p) => p.ronda === 'todos' && p.estado !== 'finalizado').length;
-  const puedeArmar = !bloqueado && c.primero_modo !== 'campeon' && primeraFaseTerminada(D());
+  const faltaSorteo = gruposParaSorteo(calcularTabla(D())).length > 0;
+  const puedeArmar = !bloqueado && c.primero_modo !== 'campeon' && primeraFaseTerminada(D()) && !faltaSorteo;
   const playoffSinJugar = bloqueado && !D().partidos.some((p) => p.ronda !== 'todos' && p.estado !== 'programado');
   const dias = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
   const hayFixture = nTodos > 0;
@@ -1180,7 +1273,8 @@ function vistaFormato() {
       ${c.desempate.map((k, i) => `<div class="orden-item"><span>${i + 1}. ${esc(NOMBRE_DESEMPATE[k] || k)}</span>
         <button class="btn-icono" data-accion="desempate-subir" data-i="${i}" aria-label="Subir ${esc(NOMBRE_DESEMPATE[k])}" ${i === 0 || bloqueado ? 'disabled' : ''}>${ICONO.arriba}</button>
         <button class="btn-icono" data-accion="desempate-bajar" data-i="${i}" aria-label="Bajar ${esc(NOMBRE_DESEMPATE[k])}" ${i === c.desempate.length - 1 || bloqueado ? 'disabled' : ''}>${ICONO.abajo}</button></div>`).join('')}
-      <p class="ayuda">Si sigue el empate, orden alfabético.</p>
+      <p class="ayuda">Fair play: cada amarilla suma 1 y cada roja 3 (la doble amarilla cuenta como una roja); queda mejor el que suma menos. Si sigue el empate, se define por sorteo.</p>
+      ${bloqueSorteo()}
     </section>
 
     <section class="tarjeta pad" style="gap:10px">
@@ -1199,7 +1293,7 @@ function vistaFormato() {
       </div>
       ${n >= 4 ? `<label class="check" style="justify-content:space-between"><span><b style="font-weight:600;font-size:13px">Partido por el 3er puesto</b><br><span class="ayuda">${c.tercer_puesto ? 'Lo juegan los perdedores de semis' : c.primero_modo === 'final' ? 'No se juega: queda 3º el que pierde la final del playoff' : 'No se juega'}</span></span>
         <input type="checkbox" data-config-check="tercer_puesto" ${c.tercer_puesto ? 'checked' : ''} ${dis}></label>` : ''}
-      <div style="display:flex;justify-content:space-between;font-size:13px"><span class="ayuda" style="font-size:13px">Si empatan</span><span style="font-weight:600">Penales</span></div>
+      <div style="display:flex;justify-content:space-between;font-size:13px"><span class="ayuda" style="font-size:13px">Si empatan</span><span style="font-weight:600;text-align:right">Penales: 5 por equipo y después uno y uno</span></div>
     </section>` : ''}
 
     <section class="cruces-azul">
@@ -1213,7 +1307,7 @@ function vistaFormato() {
       ${bloqueado
         ? `<p class="ayuda">Ya está armado. Los ganadores pasan solos al cruce siguiente cuando terminás cada partido.</p>
            ${playoffSinJugar ? '<button class="btn peligro" data-accion="deshacer-playoff">Deshacer el playoff</button><p class="ayuda">Se puede mientras no se haya jugado ningún partido del playoff.</p>' : ''}`
-        : `<p class="ayuda">${!hayFixture ? 'Primero hay que armar el fixture.' : pendientes ? `Se habilita cuando terminen todos los partidos de la 1ª fase (${pendientes === 1 ? 'falta 1' : `faltan ${pendientes}`}).` : 'Ya terminó la 1ª fase: los cruces se arman con la tabla final.'}</p>
+        : `<p class="ayuda">${!hayFixture ? 'Primero hay que armar el fixture.' : pendientes ? `Se habilita cuando terminen todos los partidos de la 1ª fase (${pendientes === 1 ? 'falta 1' : `faltan ${pendientes}`}).` : faltaSorteo ? 'Hay equipos empatados en todo: primero cargá el resultado del sorteo.' : 'Ya terminó la 1ª fase: los cruces se arman con la tabla final.'}</p>
            <button class="btn grande primario" data-accion="armar-playoff" ${puedeArmar ? '' : 'disabled'}>Armar playoff</button>`}
     </section>` : ''}
 
@@ -1333,6 +1427,175 @@ async function armarElPlayoff() {
 }
 
 // ═════════════════════════════════════════════════════════════
+// SORTEO DE DESEMPATE (solo admin)
+// ═════════════════════════════════════════════════════════════
+
+/** Grupos empatados en todo, sin tener en cuenta el sorteo ya cargado (para poder cambiarlo). */
+function gruposEmpatados() {
+  const sinSorteo = { ...D(), equipos: D().equipos.map((e) => ({ ...e, orden_desempate: null })) };
+  return gruposParaSorteo(calcularTabla(sinSorteo));
+}
+
+/** En Formato: aviso o lo que ya se cargó del sorteo de desempate. */
+function bloqueSorteo() {
+  if (!soyAdmin()) return '';
+  const pendiente = gruposParaSorteo(calcularTabla(D())).length > 0;
+  const cargados = D().equipos.filter((e) => e.orden_desempate !== null && e.orden_desempate !== undefined)
+    .sort((a, b) => a.orden_desempate - b.orden_desempate);
+  if (pendiente) {
+    return `<div class="alerta"><b>Hay equipos empatados en todo. Cargá el resultado del sorteo.</b>
+      <button class="btn" style="margin-top:8px;width:100%" data-accion="cargar-sorteo">Cargar el sorteo</button></div>`;
+  }
+  if (!cargados.length) return '';
+  return `<div class="alerta info">Sorteo de desempate cargado: ${cargados.map((e) => `${e.orden_desempate}º ${esc(e.nombre)}`).join(', ')}.
+      <div style="display:flex;gap:8px;margin-top:8px">
+        ${gruposEmpatados().length ? '<button class="btn" style="flex:1" data-accion="cargar-sorteo">Cambiar</button>' : ''}
+        <button class="btn peligro" style="flex:1" data-accion="borrar-sorteo">Borrar</button>
+      </div></div>`;
+}
+
+async function cargarSorteo() {
+  const grupos = gruposEmpatados();
+  if (!grupos.length) { aviso('No hay equipos empatados en todo.', 'info'); return; }
+  const contenido = grupos.map((g) => `
+    <fieldset style="border:1px solid var(--borde);border-radius:8px;padding:8px 10px;margin:0 0 10px;display:flex;flex-direction:column;gap:8px">
+      <legend style="font-weight:700;font-size:13px;padding:0 4px">Empatados en el ${g[0].pos}º puesto</legend>
+      ${g.map((f) => {
+        const actual = D().equipos.find((e) => e.id === f.equipo_id)?.orden_desempate;
+        return `<label class="campo">${esc(f.nombre)}<select name="o-${f.equipo_id}" class="entrada">
+          <option value="">Elegir…</option>
+          ${g.map((_, i) => `<option value="${i + 1}" ${Number(actual) === i + 1 ? 'selected' : ''}>${i + 1}º en el sorteo</option>`).join('')}
+        </select></label>`;
+      }).join('')}
+    </fieldset>`).join('');
+  const r = await dialogo({
+    titulo: 'Resultado del sorteo',
+    contenido: `<p class="ayuda">Estos equipos quedaron iguales en todo: puntos, diferencia de gol, goles a favor, partido entre sí y fair play. Elegí cómo salió el sorteo.</p>${contenido}`,
+    botones: [{ texto: 'Cancelar', valor: false, clase: 'secundario' }, { texto: 'Guardar', valor: true, clase: 'primario' }],
+  });
+  if (!r.valor) return;
+  const cambios = [];
+  for (const g of grupos) {
+    const nums = g.map((f) => Number(r.datos[`o-${f.equipo_id}`]) || null);
+    if (nums.some((n) => !n) || new Set(nums).size !== nums.length) {
+      aviso('Cada equipo tiene que tener un lugar distinto en el sorteo.', 'error', 4500);
+      return;
+    }
+    g.forEach((f, i) => cambios.push([f.equipo_id, nums[i]]));
+  }
+  await guardar(async () => {
+    for (const [id, n] of cambios) await db.actualizar('equipos', id, { orden_desempate: n });
+  }, { ok: 'Sorteo guardado' });
+}
+
+// ═════════════════════════════════════════════════════════════
+// SANCIONES (el cargador solo mira; edita el admin)
+// ═════════════════════════════════════════════════════════════
+
+function etiquetaPartido(id) {
+  const p = D().partidos.find((x) => x.id === id);
+  if (!p) return '';
+  if (p.ronda !== 'todos') return nombreCruce(p.ronda, p.llave);
+  const f = D().fechas.find((x) => x.id === p.fecha_id);
+  return f ? `Fecha ${f.numero}` : '';
+}
+
+function textoFaltan(n) {
+  return n === 1 ? 'Le falta 1 fecha' : `Le faltan ${n} fechas`;
+}
+
+function estadoDeSancion(s) {
+  if (s.multa_pagada) return 'Pagó la multa: puede jugar';
+  if (s.restan === Infinity) return 'Suspendido hasta que se carguen las fechas';
+  if (s.restan === 0) return s.fechas === 0 ? 'Sin fechas de suspensión' : 'Cumplida';
+  return textoFaltan(s.restan);
+}
+
+function filaSancion(s, ed) {
+  const donde = etiquetaPartido(s.partido_id);
+  const titulo = s.tipo === 'amarillas'
+    ? `${s.umbral} amarillas (${donde}): ${plural(s.fechas, 'fecha', 'fechas')} o multa de ${pesos(s.multa)}`
+    : `${s.tipo === 'roja' ? 'Roja directa' : 'Doble amarilla'} (${donde}): ${s.fechas === null ? 'fechas a definir' : plural(s.fechas, 'fecha', 'fechas')}`;
+  const icono = s.tipo === 'amarillas' ? icoTarjeta('amarilla') : icoTarjeta(s.tipo);
+  const controles = !ed ? '' : `
+      <div class="linea-s">
+        <label class="check" style="gap:6px">${s.tipo === 'amarillas' ? 'Fechas' : 'Fechas que dio el árbitro'}
+          <input type="number" inputmode="numeric" min="0" max="99" class="entrada" data-sancion="${esc(s.clave)}" data-campo="fechas" value="${s.fechas ?? ''}" placeholder="?" aria-label="Fechas de suspensión"></label>
+        ${s.tipo === 'amarillas' ? `<label class="check"><input type="checkbox" data-sancion="${esc(s.clave)}" data-campo="multa_pagada" ${s.multa_pagada ? 'checked' : ''}> Pagó la multa</label>` : '<span class="ayuda">Con roja no se puede pagar multa.</span>'}
+      </div>`;
+  return `<div class="linea-s">${icono}<span>${esc(titulo)}</span><b style="font-weight:600">${esc(estadoDeSancion(s))}</b></div>${controles}`;
+}
+
+function vistaSanciones() {
+  const eqs = mapaEquipos(D());
+  const c = cfg(D());
+  const ed = soyAdmin();
+  const lista = calcularSanciones(D());
+  const susp = suspendidosProximaFecha(D(), lista);
+  const rival = (p, eqId) => eqs.get(p.local_id === eqId ? p.visitante_id : p.local_id)?.nombre || '';
+  const quien = (j) => `${escudo(eqs.get(j.equipo_id), 22)}<span class="n">${esc(j.nombre)}<small>${esc(eqs.get(j.equipo_id)?.nombre || '')}</small></span>`;
+
+  const bloqueSusp = susp.length ? susp.map((j) => `
+      <div class="sancion">
+        <div class="cab">${quien(j)}<span class="chip suspendido">${esc(j.aDefinir ? 'Fechas a definir' : textoFaltan(j.pendientes))}</span></div>
+        ${j.proximo ? `<span class="ayuda">No puede jugar: ${esc(etiquetaPartido(j.proximo.id))} contra ${esc(rival(j.proximo, j.equipo_id))} · ${esc(fechaLarga(j.proximo.dia))} ${esc(hora(j.proximo.hora))}</span>` : ''}
+      </div>`).join('') : '<div class="vacio">No hay suspendidos.</div>';
+
+  const bloqueJug = lista.length ? lista.map((j) => `
+      <div class="sancion">
+        <div class="cab">${quien(j)}
+          <span class="cuenta-tarjetas" aria-label="${plural(j.amarillas, 'amarilla acumulada', 'amarillas acumuladas')}">${icoTarjeta('amarilla')} ${j.amarillas}</span>
+          ${j.suspendido ? '<span class="chip suspendido">Suspendido</span>' : ''}</div>
+        ${j.sanciones.map((s) => filaSancion(s, ed)).join('') || `<span class="ayuda">${plural(j.amarillas, 'amarilla acumulada', 'amarillas acumuladas')}, sin sanción.</span>`}
+      </div>`).join('') : '<div class="vacio">Todavía no hay tarjetas en partidos terminados.</div>';
+
+  const escala = (c.amarillas_umbrales || []).map((u, i) => `
+      <div class="escala">
+        <label class="campo">Amarillas<input type="number" inputmode="numeric" min="1" max="30" data-escala="amarillas_umbrales" data-i="${i}" value="${u}" ${ed ? '' : 'disabled'}></label>
+        <label class="campo">Fechas<input type="number" inputmode="numeric" min="0" max="20" data-escala="amarillas_fechas" data-i="${i}" value="${(c.amarillas_fechas || [])[i] ?? ''}" ${ed ? '' : 'disabled'}></label>
+        <label class="campo">Multa ($)<input type="number" inputmode="numeric" min="0" step="500" data-escala="amarillas_multas" data-i="${i}" value="${(c.amarillas_multas || [])[i] ?? ''}" ${ed ? '' : 'disabled'}></label>
+      </div>`).join('');
+
+  return `
+    <section class="tarjeta" aria-label="Suspendidos para la próxima fecha">
+      <div class="tarjeta-cab seccion">Suspendidos para la próxima fecha</div>
+      ${bloqueSusp}
+    </section>
+    <section class="tarjeta" aria-label="Jugadores con tarjetas">
+      <div class="tarjeta-cab seccion">Jugadores con tarjetas</div>
+      ${bloqueJug}
+    </section>
+    <section class="tarjeta pad" style="gap:8px">
+      <span style="font-weight:700">Escala de amarillas</span>
+      ${escala}
+      <p class="ayuda">Al llegar a esa cantidad de amarillas: esas fechas de suspensión, o la multa. Si pagó la multa, puede jugar.</p>
+    </section>
+    <section class="tarjeta pad" style="gap:6px">
+      <span style="font-weight:700">Cómo se cuenta</span>
+      <p class="ayuda">Las amarillas se acumulan en todo el torneo, también en el playoff. Las dos amarillas de una doble amarilla no suman.</p>
+      <p class="ayuda">Con roja (directa o doble amarilla) las fechas las decide el árbitro${ed ? ': cargalas en cada jugador' : ''}. Con roja no se puede pagar multa.</p>
+      <p class="ayuda">Las fechas se cumplen solo en partidos que juega el equipo: la fecha libre no cuenta.</p>
+      ${ed ? '' : '<p class="ayuda">Solo un admin puede cambiar las sanciones.</p>'}
+    </section>`;
+}
+
+/** Guarda lo que no se puede calcular de una sanción (fechas o multa pagada). Solo admin. */
+async function guardarSancion(clave, cambios) {
+  const j = calcularSanciones(D()).find((x) => x.sanciones.some((s) => s.clave === clave));
+  if (!j) return;
+  if (!D().sanciones) almacen.D.sanciones = [];
+  let fila = D().sanciones.find((s) => s.clave === clave);
+  if (fila && String(fila.id).startsWith('tmp-')) { await almacen.recargar(); fila = D().sanciones.find((s) => s.clave === clave); }
+  if (fila) Object.assign(fila, cambios);
+  else D().sanciones.push({ id: `tmp-${Date.now()}`, clave, ...cambios });
+  render();
+  const r = await guardar(() => (fila
+    ? db.actualizar('sanciones', fila.id, cambios)
+    : db.insertar('sanciones', [{ clave, equipo_id: j.equipo_id, jugador_id: j.jugador_id, jugador_nombre: String(j.nombre).slice(0, 60), ...cambios }])), { ok: 'Guardado' });
+  if (!r) { await almacen.recargar(); render(); }
+}
+
+// ═════════════════════════════════════════════════════════════
 // PLACAS
 // ═════════════════════════════════════════════════════════════
 
@@ -1449,6 +1712,65 @@ const acciones = {
       estado.correccion = null;
       render();
     }
+  },
+  // Reglamento: no se presentó (solo admin) y falta de jugadores
+  'no-presento': async (b) => {
+    const p = partidoActual();
+    const eqs = mapaEquipos(D());
+    const falta = eqs.get(b.dataset.equipo);
+    const rival = eqs.get(b.dataset.equipo === p.local_id ? p.visitante_id : p.local_id);
+    if (!falta || !rival) return;
+    const ok = await confirmar(`¿${falta.nombre} no se presentó? El partido queda terminado 1 a 0 para ${rival.nombre} y en la web dice "No se presentó ${falta.nombre}". Los goles que haya cargados no cuentan.`, { si: `No se presentó ${falta.nombre}`, peligro: true });
+    if (!ok) return;
+    const r = await guardar(() => db.noPresentado(p.id, falta.id), { ok: `Listo: 1 a 0 para ${rival.nombre}` });
+    if (r) {
+      estado.directo = null;
+      estado.correccion = null;
+      if (equiposParaDescalificar(D()).some((e) => e.id === falta.id)) {
+        aviso(`${falta.nombre} no se presentó 2 veces: según el reglamento queda descalificado.`, 'error', 7000);
+      }
+      render();
+    }
+  },
+  'sin-jugadores': async () => {
+    const p = partidoActual();
+    const eqs = mapaEquipos(D());
+    const [L, V] = [eqs.get(p.local_id), eqs.get(p.visitante_id)];
+    const r = await dialogo({
+      titulo: 'Terminar por falta de jugadores',
+      contenido: '<p>¿Qué equipo se quedó con menos de 5 jugadores?</p><p class="ayuda">Pierde 1 a 0, o por el resultado del momento si el rival ganaba por más.</p>',
+      botones: [{ texto: L.nombre, valor: L.id, clase: 'secundario' }, { texto: V.nombre, valor: V.id, clase: 'secundario' }, { texto: 'Cancelar', valor: false, clase: '' }],
+    });
+    if (!r.valor) return;
+    const goles = D().goles.filter((g) => g.partido_id === p.id);
+    const m = marcadorOficial({ ...p, no_presentado: null, sin_jugadores: r.valor }, goles);
+    const quien = eqs.get(r.valor).nombre;
+    const ok = await confirmar(`${quien} se quedó sin jugadores. El partido termina ${L.nombre} ${m.gl} – ${m.gv} ${V.nombre}. ¿Seguro?`, { si: 'Terminar', peligro: true });
+    if (!ok) return;
+    const res = await guardar(() => db.sinJugadores(p.id, r.valor), { ok: 'Partido terminado' });
+    if (res) { estado.directo = null; render(); }
+  },
+  'cargar-sorteo': () => cargarSorteo(),
+  'borrar-sorteo': async () => {
+    const con = D().equipos.filter((e) => e.orden_desempate !== null && e.orden_desempate !== undefined);
+    const ok = await confirmar('¿Borrar el resultado del sorteo de desempate?', { si: 'Borrar', peligro: true });
+    if (!ok) return;
+    await guardar(async () => { for (const e of con) await db.actualizar('equipos', e.id, { orden_desempate: null }); }, { ok: 'Sorteo borrado' });
+  },
+  'ver-equipo': (b) => { estado.vista = 'equipos'; estado.equipo = b.dataset.id; estado.partido = null; render(); scrollTo(0, 0); },
+  descalificar: async () => {
+    const e = D().equipos.find((x) => x.id === estado.equipo);
+    const pend = D().partidos.filter((p) => p.estado !== 'finalizado' && p.local_id && p.visitante_id && (p.local_id === e.id || p.visitante_id === e.id)).length;
+    const ok1 = await confirmar(`¿Descalificar a ${e.nombre}? ${pend === 1 ? 'El partido que le falta jugar se da ganado 1 a 0 a su rival.' : pend ? `Los ${pend} partidos que le faltan jugar se dan ganados 1 a 0 a sus rivales.` : 'No le quedan partidos por jugar.'} Los partidos ya jugados quedan como están y no entra al playoff.`, { si: 'Seguir', peligro: true });
+    if (!ok1) return;
+    const ok2 = await confirmar(`Última confirmación: ${e.nombre} queda descalificado. ¿Seguro?`, { si: `Descalificar a ${e.nombre}`, peligro: true });
+    if (!ok2) return;
+    await guardar(() => db.descalificar(e.id, true), { ok: `${e.nombre} quedó descalificado` });
+  },
+  'quitar-descalificacion': async () => {
+    const e = D().equipos.find((x) => x.id === estado.equipo);
+    const ok = await confirmar(`¿Sacarle la descalificación a ${e.nombre}? Los partidos que se le dieron por perdidos siguen así: para jugarlos, borrá el resultado de cada uno en Resultados.`, { si: 'Sacar la descalificación' });
+    if (ok) await guardar(() => db.descalificar(e.id, false), { ok: 'Listo' });
   },
   'placa-partido': () => {
     const p = partidoActual();
@@ -1659,7 +1981,24 @@ document.addEventListener('change', async (e) => {
     await guardarConfig({ [k]: typeof v === 'string' ? v.trim() : v });
     return;
   }
-  if (t.matches('[data-config-check]')) await guardarConfig({ [t.dataset.configCheck]: t.checked });
+  if (t.matches('[data-config-check]')) { await guardarConfig({ [t.dataset.configCheck]: t.checked }); return; }
+  if (t.matches('[data-sancion]')) {
+    if (!soyAdmin()) { render(); return; }
+    const cambios = t.dataset.campo === 'multa_pagada'
+      ? { multa_pagada: t.checked }
+      : { fechas: t.value === '' ? null : Math.max(0, Math.min(99, parseInt(t.value, 10) || 0)) };
+    await guardarSancion(t.dataset.sancion, cambios);
+    return;
+  }
+  if (t.matches('[data-escala]')) {
+    if (!soyAdmin()) { render(); return; }
+    const k = t.dataset.escala;
+    const v = parseInt(t.value, 10);
+    if (Number.isNaN(v) || v < 0) { render(); return; }
+    const lista = (cfg(D())[k] || []).slice();
+    lista[Number(t.dataset.i)] = v;
+    await guardarConfig({ [k]: lista });
+  }
 });
 
 // ═════════════════════════════════════════════════════════════

@@ -2,9 +2,9 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm';
 import { SinConexion, esErrorDeRed } from './db.js';
 
-const TABLAS = ['equipos', 'jugadores', 'fechas', 'partidos', 'goles', 'actividades', 'tarjetas'];
+const TABLAS = ['equipos', 'jugadores', 'fechas', 'partidos', 'goles', 'actividades', 'tarjetas', 'sanciones'];
 // Tablas agregadas después: si todavía no se corrió su SQL, la app sigue andando sin ellas.
-const OPCIONALES = new Set(['tarjetas']);
+const OPCIONALES = new Set(['tarjetas', 'sanciones']);
 const T = (t) => `torneo_${t}`;
 const BUCKET = 'torneo-escudos';
 
@@ -18,6 +18,9 @@ function chequear({ data, error }) {
     }
     if (/faltan penales/i.test(error.message || '')) throw new Error('Empataron: cargá los penales (con un ganador) antes de terminar.');
     if (/cruce siguiente jugado/i.test(error.message || '')) throw new Error('El cruce siguiente ya se empezó a jugar: primero borrá ese resultado.');
+    if (/cruce sin definir/i.test(error.message || '')) throw new Error('Este cruce todavía no está definido.');
+    // Función nueva que todavía no está en la base (falta correr su SQL)
+    if (error.code === 'PGRST202') throw new Error('Esta opción todavía no está disponible. Avisale a un admin.');
     const e = new Error('No se pudo guardar.');
     e.detalle = error;
     throw e;
@@ -95,6 +98,15 @@ export function crear(url, anonKey) {
       return () => { sb.removeChannel(canal); sb.removeChannel(extra); };
     },
 
+    /** Cierra todos los canales en vivo (cuando nadie está mirando). */
+    soltarCanales() {
+      return sb.removeAllChannels();
+    },
+
+    canalesAbiertos() {
+      return sb.getChannels().length;
+    },
+
     async sesion() {
       const { data } = await sb.auth.getSession();
       return data.session ? data.session.user : null;
@@ -161,6 +173,22 @@ export function crear(url, anonKey) {
 
     async penales(partidoId, local, visitante) {
       return seguro(sb.rpc('torneo_penales', { p_partido: partidoId, p_local: local, p_visitante: visitante }));
+    },
+
+    // ── Reglamento (sql/009) ──
+    /** El equipo no se presentó: terminado 1-0 para el rival (solo admin). */
+    async noPresentado(partidoId, equipoId) {
+      return seguro(sb.rpc('torneo_no_presentado', { p_partido: partidoId, p_equipo: equipoId }));
+    },
+
+    /** El equipo se quedó con menos de 5 jugadores: termina el partido con la regla del reglamento. */
+    async sinJugadores(partidoId, equipoId) {
+      return seguro(sb.rpc('torneo_sin_jugadores', { p_partido: partidoId, p_equipo: equipoId }));
+    },
+
+    /** Descalificar (o sacar la marca con si = false). Solo admin. */
+    async descalificar(equipoId, si = true) {
+      return seguro(sb.rpc('torneo_descalificar', { p_equipo: equipoId, p_descalificar: !!si }));
     },
 
     async usuarios() {

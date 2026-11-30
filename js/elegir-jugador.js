@@ -7,14 +7,15 @@ const TITULOS = {
   gol: '¿Quién hizo el gol?',
   amarilla: '¿A quién le sacaron la amarilla?',
   roja: '¿A quién le sacaron la roja?',
+  doble_amarilla: '¿Quién se fue expulsado por doble amarilla?',
 };
-const QUE = { gol: 'gol', amarilla: 'amarilla', roja: 'roja' };
+const QUE = { gol: 'gol', amarilla: 'amarilla', roja: 'roja', doble_amarilla: 'doble amarilla' };
 
 const sinAcentos = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
 
 /**
  * @param {object} o
- * @param {'gol'|'amarilla'|'roja'} o.tipo
+ * @param {'gol'|'amarilla'|'roja'|'doble_amarilla'} o.tipo
  * @param {Array<object>} o.equipos  [local, visitante]
  * @param {string} o.equipoId  gol: el equipo al que suma · tarjeta: el equipo del jugador
  * @param {boolean} [o.enContra]

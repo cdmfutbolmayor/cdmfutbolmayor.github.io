@@ -8,15 +8,21 @@ export const CONFIG_DEFECTO = {
   subtitulo: 'C.D. Mitre · 75 aniversario',
   fecha_inicio: '2026-12-04',
   dias_juego: [2, 5],
-  hora_primer_partido: '20:30',
+  hora_primer_partido: '20:15',
   minutos_entre_partidos: 60,
-  puntos_ganado: 3,
+  // Reglamento 2026-2027: ganado 2, empatado 1, perdido 0
+  puntos_ganado: 2,
   puntos_empate: 1,
   puntos_perdido: 0,
-  desempate: ['puntos', 'diferencia', 'goles_favor', 'entre_ellos'],
+  // Si después de todo sigue el empate: sorteo (torneo_equipos.orden_desempate, lo carga el admin)
+  desempate: ['puntos', 'diferencia', 'goles_favor', 'entre_ellos', 'fair_play'],
   primero_modo: 'final',
   playoff_cantidad: 4,
   tercer_puesto: false,
+  // Acumulación de amarillas: a las 2 → 1 fecha o $15.000; a las 4 → 2 fechas o $30.000; a las 6 → 4 fechas o $45.000
+  amarillas_umbrales: [2, 4, 6],
+  amarillas_fechas: [1, 2, 4],
+  amarillas_multas: [15000, 30000, 45000],
 };
 
 /** Gol que suma al marcador pero no se sabe quién lo hizo: no cuenta para goleadores. */
@@ -27,8 +33,18 @@ export const NOMBRE_DESEMPATE = {
   puntos: 'Puntos',
   diferencia: 'Diferencia de gol',
   goles_favor: 'Goles a favor',
-  entre_ellos: 'Resultado entre ellos',
+  entre_ellos: 'Partido entre sí',
+  fair_play: 'Fair play',
 };
+
+/**
+ * Tipos de tarjeta en torneo_tarjetas.tipo:
+ *   'amarilla' · 'roja' (roja directa) · 'doble_amarilla' (segunda amarilla del mismo partido = expulsión).
+ * Una doble amarilla se carga como: la 1ª 'amarilla' + una fila 'doble_amarilla'. Esas dos amarillas
+ * no suman para la acumulación y en fair play cuentan como una roja (3 puntos).
+ */
+export const NOMBRE_TARJETA = { amarilla: 'Amarilla', roja: 'Roja', doble_amarilla: 'Doble amarilla' };
+export const PUNTOS_FAIR_PLAY = { amarilla: 1, roja: 3 };
 
 export const NOMBRE_RONDA = {
   todos: 'Todos contra todos',
@@ -62,6 +78,129 @@ export function cuentaParaTabla(p) {
   return p.ronda === 'todos' && p.estado === 'finalizado' && p.local_id && p.visitante_id && tieneResultado(p);
 }
 
+// ─────────────────────────────────────────────────────────────
+// Partidos que no se terminan jugando
+// ─────────────────────────────────────────────────────────────
+//   partido.no_presentado = equipo_id → ese equipo no se presentó: pierde 1 a 0. Sus goles cargados no cuentan.
+//   partido.sin_jugadores = equipo_id → ese equipo se quedó con menos de 5: pierde 1 a 0, o por el resultado
+//     del momento si el rival ganaba por 2 o más. Los goles que se hicieron cuentan para goleadores.
+// El marcador oficial lo guarda la base (sql/009, torneo_marcador_oficial); acá está la misma regla.
+
+/** Equipo con menos de 5 jugadores: ¿cómo queda el marcador? lado = 'local' | 'visitante' (el que se quedó sin jugadores). */
+export function resultadoSinJugadores(gl, gv, lado) {
+  const suyos = lado === 'local' ? gl : gv;
+  const delRival = lado === 'local' ? gv : gl;
+  if (delRival - suyos >= 2) return { gl, gv }; // el rival ganaba por más que 1 a 0: queda el resultado del momento
+  return lado === 'local' ? { gl: 0, gv: 1 } : { gl: 1, gv: 0 };
+}
+
+/** Marcador oficial de un partido a partir de sus goles y de las marcas no_presentado / sin_jugadores. */
+export function marcadorOficial(p, goles) {
+  const cuenta = (eq) => (goles || []).filter((g) => g.partido_id === p.id && g.equipo_id === eq).length;
+  const gl = cuenta(p.local_id);
+  const gv = cuenta(p.visitante_id);
+  if (p.no_presentado && p.no_presentado === p.local_id) return { gl: 0, gv: 1 };
+  if (p.no_presentado && p.no_presentado === p.visitante_id) return { gl: 1, gv: 0 };
+  if (p.sin_jugadores && p.sin_jugadores === p.local_id) return resultadoSinJugadores(gl, gv, 'local');
+  if (p.sin_jugadores && p.sin_jugadores === p.visitante_id) return resultadoSinJugadores(gl, gv, 'visitante');
+  return { gl, gv };
+}
+
+/** Cuántas veces no se presentó cada equipo (partidos terminados). Map equipo_id → n */
+export function noPresentaciones(D) {
+  const n = new Map();
+  for (const p of D.partidos || []) {
+    if (p.estado === 'finalizado' && p.no_presentado) n.set(p.no_presentado, (n.get(p.no_presentado) || 0) + 1);
+  }
+  return n;
+}
+
+/**
+ * Descalificar: los partidos que le faltaban jugar se dan 1-0 a sus rivales (con la marca de no presentado).
+ * Los ya terminados quedan como están. Devuelve [{ id, cambios }] (lo mismo que hace sql/009 torneo_descalificar).
+ */
+export function cambiosPorDescalificacion(D, equipoId) {
+  return (D.partidos || [])
+    .filter((p) => p.estado !== 'finalizado' && p.local_id && p.visitante_id && (p.local_id === equipoId || p.visitante_id === equipoId))
+    .map((p) => ({
+      id: p.id,
+      cambios: {
+        estado: 'finalizado', no_presentado: equipoId, sin_jugadores: null,
+        goles_local: p.local_id === equipoId ? 0 : 1, goles_visitante: p.local_id === equipoId ? 1 : 0,
+        penales_local: null, penales_visitante: null,
+      },
+    }));
+}
+
+/** Equipos que no se presentaron 2 veces o más y todavía no están descalificados (aviso del panel). */
+export function equiposParaDescalificar(D) {
+  const n = noPresentaciones(D);
+  return (D.equipos || []).filter((e) => !e.descalificado && (n.get(e.id) || 0) >= 2).map((e) => ({ ...e, veces: n.get(e.id) }));
+}
+
+// ─────────────────────────────────────────────────────────────
+// Tarjetas: doble amarilla, fair play
+// ─────────────────────────────────────────────────────────────
+
+const normNombre = (s) => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
+
+/** Identifica al jugador de un gol o tarjeta: por jugador_id, o por el nombre dentro de su equipo. */
+export function claveJugadorDe(jugadores) {
+  const porNombre = new Map((jugadores || []).map((j) => [`${j.equipo_id}|${normNombre(j.nombre)}`, j.id]));
+  return (x) => {
+    const id = x.jugador_id || porNombre.get(`${x.equipo_id}|${normNombre(x.jugador_nombre)}`);
+    return id ? `id:${id}` : `n:${x.equipo_id}|${normNombre(x.jugador_nombre)}`;
+  };
+}
+
+/**
+ * Lo que vale lo que le sacaron a un jugador en un partido. am / da / ro = cantidad de filas
+ * 'amarilla' / 'doble_amarilla' / 'roja'. Dos 'amarilla' en el mismo partido (carga vieja) también es doble amarilla.
+ */
+export function evaluarTarjetas({ am = 0, da = 0, ro = 0 }) {
+  const doble = da > 0 || am >= 2;
+  // Carga vieja "dos amarillas + roja": la roja es la de la doble amarilla, no una roja directa aparte.
+  const rojaDirecta = ro > 0 && !(da === 0 && am >= 2);
+  const amarillas = doble ? Math.max(0, am - (da > 0 ? 1 : 2)) : am; // las de la doble amarilla no suman
+  const puntos = amarillas * PUNTOS_FAIR_PLAY.amarilla + (doble ? PUNTOS_FAIR_PLAY.roja : 0) + (rojaDirecta ? PUNTOS_FAIR_PLAY.roja : 0);
+  return { amarillas, doble, rojaDirecta, expulsado: doble || rojaDirecta, puntos };
+}
+
+/** Tarjetas agrupadas por partido y jugador: [{ partido_id, equipo_id, clave, jugador_id, nombre, am, da, ro, ...evaluarTarjetas }] */
+export function tarjetasPorJugadorYPartido(D, partidosIds) {
+  const clave = claveJugadorDe(D.jugadores);
+  const jugadores = new Map((D.jugadores || []).map((j) => [j.id, j]));
+  const grupos = new Map();
+  for (const t of D.tarjetas || []) {
+    if (partidosIds && !partidosIds.has(t.partido_id)) continue;
+    const k = clave(t);
+    const gk = `${t.partido_id}|${k}`;
+    let x = grupos.get(gk);
+    if (!x) {
+      const id = k.startsWith('id:') ? k.slice(3) : null;
+      const j = id ? jugadores.get(id) : null;
+      x = { partido_id: t.partido_id, equipo_id: t.equipo_id, clave: k, jugador_id: id, nombre: (j && j.nombre) || String(t.jugador_nombre || '').trim(), am: 0, da: 0, ro: 0 };
+      grupos.set(gk, x);
+    }
+    if (t.tipo === 'amarilla') x.am++;
+    else if (t.tipo === 'doble_amarilla') x.da++;
+    else if (t.tipo === 'roja') x.ro++;
+  }
+  return [...grupos.values()].map((x) => ({ ...x, ...evaluarTarjetas(x) }));
+}
+
+/**
+ * Fair play de la 1ª fase por equipo (partidos terminados): amarilla 1, roja 3; la doble amarilla cuenta
+ * solo como roja (3). Menos es mejor. Map equipo_id → puntos
+ */
+export function fairPlayPorEquipo(D, partidos = (D.partidos || []).filter(cuentaParaTabla)) {
+  const res = new Map();
+  for (const x of tarjetasPorJugadorYPartido(D, new Set(partidos.map((p) => p.id)))) {
+    res.set(x.equipo_id, (res.get(x.equipo_id) || 0) + x.puntos);
+  }
+  return res;
+}
+
 const porNombre = (a, b) => String(a.nombre).localeCompare(String(b.nombre), 'es', { sensitivity: 'base' });
 
 function filaVacia(eq) {
@@ -70,7 +209,9 @@ function filaVacia(eq) {
     nombre: eq.nombre,
     color: eq.color,
     escudo_url: eq.escudo_url || null,
-    pj: 0, g: 0, e: 0, p: 0, gf: 0, gc: 0, dg: 0, pts: 0,
+    descalificado: !!eq.descalificado,
+    orden_desempate: eq.orden_desempate ?? null,
+    pj: 0, g: 0, e: 0, p: 0, gf: 0, gc: 0, dg: 0, pts: 0, fair_play: 0,
   };
 }
 
@@ -98,6 +239,16 @@ function compararClaves(a, b) {
   return 0;
 }
 
+/** ¿El sorteo cargado alcanza para ordenar este grupo? (todos con número y sin repetir) */
+function sorteoCompleto(grupo) {
+  const nums = grupo.map((f) => f.orden_desempate);
+  return nums.every((n) => Number.isInteger(Number(n)) && n !== null && n !== '') && new Set(nums.map(Number)).size === nums.length;
+}
+
+/**
+ * Ordena con los criterios de la config y, si sigue el empate, con el sorteo.
+ * Devuelve bloques: [[fila], [fila, fila] (empatados en todo y sin sorteo cargado), …]
+ */
 function ordenarConDesempate(filas, partidosTabla, c) {
   const criterios = (c.desempate && c.desempate.length ? c.desempate : CONFIG_DEFECTO.desempate)
     .filter((k) => k in NOMBRE_DESEMPATE);
@@ -106,6 +257,7 @@ function ordenarConDesempate(filas, partidosTabla, c) {
     if (crit === 'puntos') return (f) => [f.pts];
     if (crit === 'diferencia') return (f) => [f.dg];
     if (crit === 'goles_favor') return (f) => [f.gf];
+    if (crit === 'fair_play') return (f) => [-f.fair_play]; // menos puntos de fair play, mejor
     if (crit === 'entre_ellos') {
       const ids = new Set(grupo.map((f) => f.equipo_id));
       const mini = new Map(grupo.map((f) => [f.equipo_id, { ...filaVacia({ id: f.equipo_id, nombre: f.nombre }) }]));
@@ -116,8 +268,12 @@ function ordenarConDesempate(filas, partidosTabla, c) {
   };
 
   const rec = (grupo, i) => {
-    if (grupo.length <= 1) return grupo;
-    if (i >= criterios.length) return grupo.slice().sort(porNombre);
+    if (grupo.length <= 1) return [grupo];
+    if (i >= criterios.length) {
+      // Último criterio: el sorteo. Si no está cargado, quedan en la misma posición (en pantalla, por nombre).
+      if (sorteoCompleto(grupo)) return grupo.slice().sort((a, b) => Number(a.orden_desempate) - Number(b.orden_desempate)).map((f) => [f]);
+      return [grupo.slice().sort(porNombre)];
+    }
     const k = clave(criterios[i], grupo);
     const conClave = grupo.map((f) => ({ f, k: k(f) }));
     conClave.sort((a, b) => compararClaves(a.k, b.k));
@@ -131,12 +287,16 @@ function ordenarConDesempate(filas, partidosTabla, c) {
     return salida.flatMap((g) => rec(g.map((x) => x.f), i + 1));
   };
 
-  return rec(filas, 0);
+  return filas.length ? rec(filas, 0) : [];
 }
 
 /**
  * Tabla de posiciones de la 1ª fase.
  * Incluye a los equipos activos y a los inactivos que ya jugaron.
+ * Cada fila: { …, pos, zona, empatado, aDefinirPorSorteo, descalificado, fair_play }
+ *   empatado: sigue igualado en todo con otro (comparten la posición).
+ *   aDefinirPorSorteo: empatado y ya terminó la 1ª fase → hace falta el sorteo.
+ *   Los descalificados van al final, sin zona: no entran al playoff.
  */
 export function calcularTabla(D) {
   const c = cfg(D);
@@ -145,8 +305,41 @@ export function calcularTabla(D) {
   const equipos = (D.equipos || []).filter((e) => e.activo !== false || jugaron.has(e.id));
   const filas = new Map(equipos.map((e) => [e.id, filaVacia(e)]));
   acumular(filas, partidosTabla, c);
-  const ordenadas = ordenarConDesempate([...filas.values()], partidosTabla, c);
-  return ordenadas.map((f, i) => ({ ...f, pos: i + 1, zona: zonaDe(i + 1, c) }));
+  const fp = fairPlayPorEquipo(D, partidosTabla);
+  for (const f of filas.values()) f.fair_play = fp.get(f.equipo_id) || 0;
+  const todas = [...filas.values()];
+  const bloques = [
+    ...ordenarConDesempate(todas.filter((f) => !f.descalificado), partidosTabla, c),
+    ...ordenarConDesempate(todas.filter((f) => f.descalificado), partidosTabla, c),
+  ];
+  const terminada = primeraFaseTerminada(D);
+  const res = [];
+  let i = 0;
+  for (const b of bloques) {
+    const pos = i + 1;
+    // Si los empatados quedan entre dos zonas (ej. 5º y 6º), ninguno lleva color hasta que se defina.
+    const zonas = b.map((_, k) => zonaDe(pos + k, c));
+    const zona = zonas.every((z) => z === zonas[0]) ? zonas[0] : null;
+    for (const f of b) {
+      res.push({
+        ...f, pos, zona: f.descalificado ? null : zona,
+        empatado: b.length > 1, aDefinirPorSorteo: b.length > 1 && terminada && !f.descalificado,
+      });
+    }
+    i += b.length;
+  }
+  return res;
+}
+
+/** Grupos de equipos empatados en todo al terminar la 1ª fase (hace falta el sorteo). [[fila, fila], …] */
+export function gruposParaSorteo(tabla) {
+  const grupos = new Map();
+  for (const f of tabla || []) {
+    if (!f.aDefinirPorSorteo) continue;
+    if (!grupos.has(f.pos)) grupos.set(f.pos, []);
+    grupos.get(f.pos).push(f);
+  }
+  return [...grupos.values()];
 }
 
 /** 'final' | 'playoff' | 'campeon' | null */
@@ -174,13 +367,18 @@ export function leyendaZonas(c) {
   return [{ zona: 'campeon', texto: 'Campeón' }];
 }
 
+/** Leyenda de desempate de la tabla (web pública y Formato). */
 export function textoDesempate(c) {
-  const lista = (c.desempate || CONFIG_DEFECTO.desempate).map((k) => NOMBRE_DESEMPATE[k]).filter(Boolean);
-  const t = lista.map((s, i) => (i === 0 ? s : s.toLowerCase())).join(', ');
-  return `Desempate: ${t}. Si sigue el empate, orden alfabético.`;
+  let lista = (c.desempate && c.desempate.length ? c.desempate : CONFIG_DEFECTO.desempate).filter((k) => k in NOMBRE_DESEMPATE);
+  const arrancaPorPuntos = lista[0] === 'puntos';
+  if (arrancaPorPuntos) lista = lista.slice(1);
+  const nombres = [...lista.map((k) => NOMBRE_DESEMPATE[k].toLowerCase()), 'sorteo'];
+  const t = nombres.length > 1 ? `${nombres.slice(0, -1).join(', ')} y ${nombres[nombres.length - 1]}` : nombres[0];
+  const fp = lista.includes('fair_play') ? ' Fair play: cada amarilla suma 1 y cada roja 3 (la doble amarilla cuenta como una roja); queda mejor el que suma menos.' : '';
+  return `${arrancaPorPuntos ? 'Si empatan en puntos' : 'Orden'}: ${t}.${fp}`;
 }
 
-/** Goleadores: goles a favor (no en contra) de partidos finalizados o en juego. */
+/** Goleadores: goles a favor (no en contra) de partidos finalizados o en juego. No cuentan los partidos de un equipo que no se presentó. */
 export function calcularGoleadores(D) {
   const estados = new Set(['finalizado', 'en_juego']);
   const partidos = new Map((D.partidos || []).map((p) => [p.id, p]));
@@ -189,7 +387,7 @@ export function calcularGoleadores(D) {
   for (const g of D.goles || []) {
     if (g.en_contra || esSinIdentificar(g)) continue;
     const p = partidos.get(g.partido_id);
-    if (!p || !estados.has(p.estado)) continue;
+    if (!p || !estados.has(p.estado) || p.no_presentado) continue;
     const key = g.jugador_id ? `id:${g.jugador_id}` : `n:${String(g.jugador_nombre || '').trim().toLowerCase()}|${g.equipo_id}`;
     let x = grupos.get(key);
     if (!x) {
@@ -278,6 +476,7 @@ export function ganadorPartido(p) {
 export function armarCruces(c, tabla) {
   c = { ...CONFIG_DEFECTO, ...c };
   if (c.primero_modo === 'campeon') return [];
+  tabla = (tabla || []).filter((f) => !f.descalificado); // un descalificado no entra al playoff
   const n = Number(c.playoff_cantidad) || 4;
   const desde = c.primero_modo === 'final' ? 2 : 1;
   const porPos = (pos) => ({ equipo_id: (tabla && tabla[pos - 1] && tabla[pos - 1].equipo_id) || null, origen: `${pos}º` });
@@ -417,4 +616,128 @@ export function libresDeFecha(D, fecha) {
   const juegan = new Set(ps.flatMap((p) => [p.local_id, p.visitante_id]));
   const enFixture = new Set((D.partidos || []).filter((p) => p.ronda === 'todos').flatMap((p) => [p.local_id, p.visitante_id]));
   return (D.equipos || []).filter((e) => enFixture.has(e.id) && !juegan.has(e.id));
+}
+
+// ─────────────────────────────────────────────────────────────
+// Amarillas y suspensiones
+// ─────────────────────────────────────────────────────────────
+//
+// Todo se calcula con las tarjetas de los partidos terminados (1ª fase y playoff: las amarillas no se borran).
+// En la base (torneo_sanciones) solo se guarda lo que no se puede calcular, por "clave" de la sanción:
+//   fechas (las de una roja, que decide el árbitro, o un ajuste a mano) y multa_pagada (solo amarillas).
+// Claves: 'amarillas:<jugador>:<umbral>' y 'roja:<partido_id>:<jugador>'.
+// Las fechas se cumplen solo en partidos que el equipo juega (terminados): la fecha libre no cuenta, y un
+// partido que se dio por no presentado tampoco.
+
+const claveOrden = (D) => {
+  const fechas = new Map((D.fechas || []).map((f) => [f.id, f]));
+  return (p) => `${String(p.dia || '').slice(0, 10)} ${String(p.hora || '').slice(0, 5)} ${String(fechas.get(p.fecha_id)?.numero ?? 0).padStart(3, '0')}`;
+};
+
+/** Texto de un monto: 15000 → "$15.000" */
+export function pesos(n) {
+  const s = String(Math.round(Number(n) || 0));
+  return `$${s.replace(/\B(?=(\d{3})+(?!\d))/g, '.')}`;
+}
+
+/**
+ * Sanciones de cada jugador.
+ *   antesDe: partido → cómo estaban las cosas antes de ese partido (¿estaba suspendido para jugarlo?). Sin antesDe: hoy.
+ * Devuelve [{ clave, jugador_id, nombre, equipo_id, amarillas, sanciones, pendientes, aDefinir, suspendido, vigente }]
+ *   pendientes: fechas que le faltan cumplir (sin contar una roja "a definir").
+ *   aDefinir: tiene una roja sin fechas cargadas: queda suspendido hasta que se carguen.
+ *   sanciones: [{ clave, tipo:'amarillas'|'roja'|'doble_amarilla', umbral, partido_id, fechas, multa, multa_pagada, cumplidas, restan, guardada }]
+ */
+export function calcularSanciones(D, { antesDe = null } = {}) {
+  const c = cfg(D);
+  const k = claveOrden(D);
+  let partidos = (D.partidos || []).filter((p) => p.estado === 'finalizado' && p.local_id && p.visitante_id);
+  if (antesDe) {
+    const lim = k(antesDe);
+    partidos = partidos.filter((p) => p.id !== antesDe.id && k(p) < lim);
+  }
+  partidos.sort((a, b) => k(a).localeCompare(k(b)) || String(a.id).localeCompare(String(b.id)));
+  const orden = new Map(partidos.map((p, i) => [p.id, i]));
+  const guardadas = new Map((D.sanciones || []).map((s) => [s.clave, s]));
+  const umbrales = (c.amarillas_umbrales || []).map(Number);
+  const fechasDe = (g, defecto) => (g && g.fechas !== null && g.fechas !== undefined ? Number(g.fechas) : defecto);
+
+  const jugadores = new Map();
+  const tarjetas = tarjetasPorJugadorYPartido(D, new Set(orden.keys()))
+    .sort((a, b) => orden.get(a.partido_id) - orden.get(b.partido_id));
+  for (const x of tarjetas) {
+    let j = jugadores.get(x.clave);
+    if (!j) {
+      j = { clave: x.clave, jugador_id: x.jugador_id, nombre: x.nombre, equipo_id: x.equipo_id, amarillas: 0, sanciones: [] };
+      jugadores.set(x.clave, j);
+    }
+    const i = orden.get(x.partido_id);
+    const antes = j.amarillas;
+    j.amarillas += x.amarillas;
+    umbrales.forEach((u, idx) => {
+      if (antes < u && j.amarillas >= u) {
+        const clave = `amarillas:${x.clave}:${u}`;
+        const g = guardadas.get(clave);
+        const defecto = Number((c.amarillas_fechas || [])[idx] ?? 1);
+        j.sanciones.push({
+          clave, tipo: 'amarillas', umbral: u, partido_id: x.partido_id, orden: i,
+          fechas: fechasDe(g, defecto), fechasDefecto: defecto,
+          multa: Number((c.amarillas_multas || [])[idx] ?? 0), multa_pagada: !!(g && g.multa_pagada), guardada: g || null,
+        });
+      }
+    });
+    if (x.expulsado) {
+      const clave = `roja:${x.partido_id}:${x.clave}`;
+      const g = guardadas.get(clave);
+      j.sanciones.push({
+        clave, tipo: x.rojaDirecta ? 'roja' : 'doble_amarilla', umbral: null, partido_id: x.partido_id, orden: i,
+        fechas: fechasDe(g, null), fechasDefecto: null, // las decide el árbitro
+        multa: null, multa_pagada: false, guardada: g || null, // con roja no se puede pagar multa
+      });
+    }
+  }
+
+  // Cumplir: una fecha por partido que el equipo juega después de la sanción, de a una sanción por vez.
+  const deEquipo = new Map();
+  for (const p of partidos) {
+    if (p.no_presentado) continue;
+    for (const eq of [p.local_id, p.visitante_id]) {
+      if (!deEquipo.has(eq)) deEquipo.set(eq, []);
+      deEquipo.get(eq).push(orden.get(p.id));
+    }
+  }
+  for (const j of jugadores.values()) {
+    for (const s of j.sanciones) {
+      s.cumplidas = 0;
+      s.restan = s.multa_pagada ? 0 : s.fechas === null ? Infinity : Math.max(0, s.fechas);
+    }
+    for (const i of deEquipo.get(j.equipo_id) || []) {
+      const activa = j.sanciones.find((s) => s.orden < i && s.restan > 0);
+      if (activa) { activa.restan--; activa.cumplidas++; }
+    }
+    const abiertas = j.sanciones.filter((s) => s.restan > 0);
+    j.aDefinir = abiertas.some((s) => s.restan === Infinity);
+    j.pendientes = abiertas.filter((s) => s.restan !== Infinity).reduce((n, s) => n + s.restan, 0);
+    j.suspendido = abiertas.length > 0;
+    j.vigente = abiertas[0] || null;
+  }
+  return [...jugadores.values()].sort((a, b) => (b.suspendido - a.suspendido) || b.amarillas - a.amarillas || porNombre(a, b));
+}
+
+/** ¿Este jugador (fila de gol o tarjeta) estaba suspendido para jugar este partido? Devuelve su sanción o null. */
+export function suspendidoPara(D, partido, fila) {
+  if (!partido || !fila) return null;
+  const clave = claveJugadorDe(D.jugadores)(fila);
+  const j = calcularSanciones(D, { antesDe: partido }).find((x) => x.clave === clave);
+  return j && j.suspendido ? j : null;
+}
+
+/** Suspendidos hoy, con el próximo partido de su equipo. [{ …jugador, proximo: partido | null }] */
+export function suspendidosProximaFecha(D, sanciones = calcularSanciones(D)) {
+  const k = claveOrden(D);
+  const pendientes = (D.partidos || []).filter((p) => p.estado !== 'finalizado' && p.local_id && p.visitante_id)
+    .sort((a, b) => k(a).localeCompare(k(b)));
+  return sanciones.filter((j) => j.suspendido).map((j) => ({
+    ...j, proximo: pendientes.find((p) => p.local_id === j.equipo_id || p.visitante_id === j.equipo_id) || null,
+  }));
 }

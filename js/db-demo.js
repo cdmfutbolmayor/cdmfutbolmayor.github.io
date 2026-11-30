@@ -2,25 +2,26 @@
 // Se usa cuando js/config.js no tiene los datos de Supabase. Sirve para probar sin tocar la base real.
 // Imita lo importante de la base real: roles (admin / cargador), el marcador que sale de los goles,
 // los cambios de estado con sus permisos y el avance de cruces del playoff.
-import { CONFIG_DEFECTO, resolverCruces, parsearOrigen } from './calculos.js';
+import { CONFIG_DEFECTO, resolverCruces, parsearOrigen, marcadorOficial, cambiosPorDescalificacion } from './calculos.js';
 import { SinConexion } from './db.js';
 
 const CLAVE = 'nocturno-demo-v1';
 const CLAVE_SESION = 'nocturno-demo-sesion';
-const TABLAS = ['equipos', 'jugadores', 'fechas', 'partidos', 'goles', 'actividades', 'tarjetas'];
+const TABLAS = ['equipos', 'jugadores', 'fechas', 'partidos', 'goles', 'actividades', 'tarjetas', 'sanciones'];
 
 const DEFECTOS = {
-  equipos: { color: '#0b2d5b', escudo_url: null, activo: true, numero_sorteo: null },
+  equipos: { color: '#0b2d5b', escudo_url: null, activo: true, numero_sorteo: null, descalificado: false, orden_desempate: null },
   jugadores: { activo: true },
   fechas: { nombre: null },
   partidos: {
     ronda: 'todos', llave: null, local_id: null, visitante_id: null, local_origen: null, visitante_origen: null,
     estado: 'programado', goles_local: null, goles_visitante: null, penales_local: null, penales_visitante: null,
-    actualizado_por: null,
+    actualizado_por: null, no_presentado: null, sin_jugadores: null,
   },
   goles: { jugador_id: null, en_contra: false, minuto: null },
   tarjetas: { jugador_id: null, minuto: null },
   actividades: {},
+  sanciones: { equipo_id: null, jugador_id: null, jugador_nombre: null, fechas: null, multa_pagada: false, nota: null },
 };
 
 const SIN_PERMISO = 'No tenés permiso para hacer eso.';
@@ -33,7 +34,7 @@ function semilla() {
     equipos: 'ABCDEFGH'.split('').map((l, i) => ({
       id: crypto.randomUUID(), nombre: `Equipo ${l}`, color: colores[i], escudo_url: null, activo: true, numero_sorteo: null, created_at: ahora,
     })),
-    jugadores: [], fechas: [], partidos: [], goles: [], actividades: [], tarjetas: [],
+    jugadores: [], fechas: [], partidos: [], goles: [], actividades: [], tarjetas: [], sanciones: [],
     usuarios: [],
   };
 }
@@ -83,16 +84,23 @@ function permitir(s, tabla, filas) {
   throw new Error(SIN_PERMISO);
 }
 
-/** El marcador sale de los goles (como el trigger de la base). */
+/** El marcador sale de los goles, con las marcas de no presentado / sin jugadores (como el trigger de sql/009). */
 function recalcular(s, partidoIds) {
   const ses = sesionGuardada();
   for (const id of new Set(partidoIds)) {
     const p = s.partidos.find((x) => x.id === id);
     if (!p) continue;
-    p.goles_local = s.goles.filter((g) => g.partido_id === id && g.equipo_id === p.local_id).length;
-    p.goles_visitante = s.goles.filter((g) => g.partido_id === id && g.equipo_id === p.visitante_id).length;
+    const m = marcadorOficial(p, s.goles);
+    p.goles_local = m.gl;
+    p.goles_visitante = m.gv;
     if (ses) p.actualizado_por = ses.id;
   }
+}
+
+/** Playoff: el ganador pasa al cruce siguiente (como torneo_avanzar_cruces). */
+function avanzarCruces(s, p) {
+  if (p.ronda === 'todos') return;
+  for (const { id, ...c } of resolverCruces(s.partidos)) Object.assign(s.partidos.find((x) => x.id === id), c);
 }
 
 const canal = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('nocturno-demo') : null;
@@ -103,6 +111,7 @@ function avisar(tabla) {
   setTimeout(() => oyentes.forEach((fn) => fn(tabla)), 0);
 }
 canal && (canal.onmessage = (e) => oyentes.forEach((fn) => fn(e.data)));
+const suscripciones = new Set(); // "canales en vivo" abiertos (para soltarlos como en Supabase)
 
 function red() {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) throw new SinConexion();
@@ -159,11 +168,14 @@ export function crear() {
       permitir(s, tabla, f ? [f] : []);
       // Guardia (sql/007): el cargador no cambia estado, marcador ni penales con un update directo
       if (tabla === 'partidos' && f && rolDe(s) === 'cargador') {
-        const tocaResultado = ['estado', 'goles_local', 'goles_visitante', 'penales_local', 'penales_visitante']
+        const tocaResultado = ['estado', 'goles_local', 'goles_visitante', 'penales_local', 'penales_visitante', 'no_presentado', 'sin_jugadores']
           .some((k) => k in cambios && cambios[k] !== f[k]);
         const tocaEquipos = f.estado === 'finalizado' && ['local_id', 'visitante_id'].some((k) => k in cambios && cambios[k] !== f[k]);
         if (tocaResultado || tocaEquipos) throw new Error(SIN_PERMISO);
       }
+      // Guardia (sql/009): descalificar y el sorteo de desempate, solo admin
+      if (tabla === 'equipos' && f && rolDe(s) !== 'admin'
+        && ['descalificado', 'orden_desempate'].some((k) => k in cambios && cambios[k] !== f[k])) throw new Error(SIN_PERMISO);
       if (f) Object.assign(f, cambios, tabla === 'partidos' ? { updated_at: new Date().toISOString() } : {});
       if (tabla === 'goles' && f) recalcular(s, [f.partido_id]);
       guardar(s);
@@ -238,8 +250,8 @@ export function crear() {
         || (p.estado === 'programado' && ['en_juego', 'finalizado', 'suspendido'].includes(nuevo))
         || (p.estado === 'en_juego' && ['finalizado', 'suspendido'].includes(nuevo));
       if (!ok) throw new Error(SIN_PERMISO);
-      const gl = s.goles.filter((g) => g.partido_id === p.id && g.equipo_id === p.local_id).length;
-      const gv = s.goles.filter((g) => g.partido_id === p.id && g.equipo_id === p.visitante_id).length;
+      if (nuevo !== 'finalizado') { p.no_presentado = null; p.sin_jugadores = null; }
+      const { gl, gv } = marcadorOficial(p, s.goles);
       if (nuevo === 'finalizado' && p.ronda !== 'todos' && gl === gv
         && (p.penales_local == null || p.penales_visitante == null || p.penales_local === p.penales_visitante)) {
         throw new Error('Empataron: cargá los penales (con un ganador) antes de terminar.');
@@ -270,17 +282,90 @@ export function crear() {
       avisar('partidos');
     },
 
+    // ── Reglamento (como las funciones de sql/009) ──
+
+    /** "No se presentó": solo admin. Terminado 1-0 para el rival. */
+    async noPresentado(partidoId, equipoId) {
+      red();
+      await espera();
+      const s = leer();
+      if (rolDe(s) !== 'admin') throw new Error(SIN_PERMISO);
+      const p = s.partidos.find((x) => x.id === partidoId);
+      if (!p || !p.local_id || !p.visitante_id) throw new Error('Este cruce todavía no está definido.');
+      if (![p.local_id, p.visitante_id].includes(equipoId)) throw new Error('No se pudo guardar.');
+      Object.assign(p, {
+        no_presentado: equipoId, sin_jugadores: null, estado: 'finalizado',
+        goles_local: equipoId === p.local_id ? 0 : 1, goles_visitante: equipoId === p.local_id ? 1 : 0,
+        penales_local: null, penales_visitante: null, actualizado_por: sesionGuardada().id, updated_at: new Date().toISOString(),
+      });
+      avanzarCruces(s, p);
+      guardar(s);
+      avisar('partidos');
+    },
+
+    /** "Terminar por falta de jugadores": admin, o cargador con el partido sin jugar o en juego. */
+    async sinJugadores(partidoId, equipoId) {
+      red();
+      await espera();
+      const s = leer();
+      const rol = rolDe(s);
+      const p = s.partidos.find((x) => x.id === partidoId);
+      if (!rol || !p || (rol === 'cargador' && !abierto(s, partidoId))) throw new Error(SIN_PERMISO);
+      if (!p.local_id || !p.visitante_id) throw new Error('Este cruce todavía no está definido.');
+      if (![p.local_id, p.visitante_id].includes(equipoId)) throw new Error('No se pudo guardar.');
+      Object.assign(p, { sin_jugadores: equipoId, no_presentado: null });
+      const m = marcadorOficial(p, s.goles);
+      Object.assign(p, {
+        estado: 'finalizado', goles_local: m.gl, goles_visitante: m.gv, penales_local: null, penales_visitante: null,
+        actualizado_por: sesionGuardada().id, updated_at: new Date().toISOString(),
+      });
+      avanzarCruces(s, p);
+      guardar(s);
+      avisar('partidos');
+    },
+
+    /** Descalificar (solo admin): lo que le faltaba jugar, 1-0 para los rivales. si = false solo saca la marca. */
+    async descalificar(equipoId, si = true) {
+      red();
+      await espera();
+      const s = leer();
+      if (rolDe(s) !== 'admin') throw new Error(SIN_PERMISO);
+      const e = s.equipos.find((x) => x.id === equipoId);
+      if (!e) return;
+      e.descalificado = !!si;
+      if (si) {
+        for (const { id, cambios } of cambiosPorDescalificacion(s, equipoId)) {
+          const p = s.partidos.find((x) => x.id === id);
+          Object.assign(p, cambios, { actualizado_por: sesionGuardada().id, updated_at: new Date().toISOString() });
+          avanzarCruces(s, p);
+        }
+      }
+      guardar(s);
+      avisar('equipos');
+    },
+
     suscribir(onCambio, onEstado) {
       oyentes.add(onCambio);
       const estado = () => onEstado(navigator.onLine === false ? 'desconectado' : 'conectado');
       setTimeout(estado, 0);
       addEventListener('online', estado);
       addEventListener('offline', estado);
-      return () => {
+      const quitar = () => {
+        suscripciones.delete(quitar);
         oyentes.delete(onCambio);
         removeEventListener('online', estado);
         removeEventListener('offline', estado);
       };
+      suscripciones.add(quitar);
+      return quitar;
+    },
+
+    soltarCanales() {
+      [...suscripciones].forEach((quitar) => quitar());
+    },
+
+    canalesAbiertos() {
+      return suscripciones.size;
     },
 
     // ── Sesión y usuarios ──
@@ -340,7 +425,7 @@ export function crear() {
       }
       s.goles = s.goles.filter((g) => g.partido_id !== p.id);
       s.tarjetas = s.tarjetas.filter((t) => t.partido_id !== p.id);
-      Object.assign(p, { estado: 'programado', goles_local: null, goles_visitante: null, penales_local: null, penales_visitante: null, actualizado_por: sesionGuardada().id });
+      Object.assign(p, { estado: 'programado', goles_local: null, goles_visitante: null, penales_local: null, penales_visitante: null, no_presentado: null, sin_jugadores: null, actualizado_por: sesionGuardada().id });
       for (const x of siguientes) {
         if (dependeDeEste(x.local_origen)) x.local_id = null;
         if (dependeDeEste(x.visitante_origen)) x.visitante_id = null;
@@ -356,6 +441,8 @@ export function crear() {
       if (rolDe(s) !== 'admin') throw new Error(SIN_PERMISO);
       s.goles = [];
       s.tarjetas = [];
+      s.sanciones = [];
+      s.equipos.forEach((e) => { e.descalificado = false; e.orden_desempate = null; });
       if (borrarFixture) {
         s.fechas = [];
         s.partidos = [];
@@ -366,7 +453,7 @@ export function crear() {
         s.partidos = s.partidos.filter((p) => !playoff.has(p.fecha_id));
         s.actividades = s.actividades.filter((a) => !playoff.has(a.fecha_id));
         for (const p of s.partidos) {
-          Object.assign(p, { estado: 'programado', goles_local: null, goles_visitante: null, penales_local: null, penales_visitante: null });
+          Object.assign(p, { estado: 'programado', goles_local: null, goles_visitante: null, penales_local: null, penales_visitante: null, no_presentado: null, sin_jugadores: null });
         }
       }
       guardar(s);

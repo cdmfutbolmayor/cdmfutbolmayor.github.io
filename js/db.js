@@ -10,7 +10,8 @@
 //   suscribir(onCambio, onEstado) → función para cortar
 //   sesion() → usuario | null · ingresar(email, clave) · salir() · esAdmin()
 //
-// Tablas (nombre corto → tabla real con prefijo torneo_): equipos, jugadores, fechas, partidos, goles, actividades, tarjetas.
+// Tablas (nombre corto → tabla real con prefijo torneo_): equipos, jugadores, fechas, partidos, goles, actividades, tarjetas, sanciones.
+// Reglamento (sql/009): noPresentado(partido, equipo) · sinJugadores(partido, equipo) · descalificar(equipo, si)
 
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 

@@ -4,6 +4,8 @@
 //   estado: 'conectado' | 'sin_conexion'
 //   info: { desdeCache: bool, guardadoEn: iso }
 // almacen.recargar() · almacen.D
+// almacen.pausar(): suelta el canal en vivo y frena el modo consulta (nadie está mirando).
+// almacen.reanudar() / almacen.actualizar(): trae los datos y vuelve a abrir el canal.
 
 import { getDb, esErrorDeRed } from './db.js';
 import { CONFIG_DEFECTO } from './calculos.js';
@@ -13,7 +15,7 @@ const CLAVE_CACHE = 'nocturno-datos-v1';
 const POLLING_MS = 60_000;
 
 function vacio() {
-  return { config: { ...CONFIG_DEFECTO }, equipos: [], jugadores: [], fechas: [], partidos: [], goles: [], actividades: [], tarjetas: [] };
+  return { config: { ...CONFIG_DEFECTO }, equipos: [], jugadores: [], fechas: [], partidos: [], goles: [], actividades: [], tarjetas: [], sanciones: [] };
 }
 
 function normalizar(D) {
@@ -23,7 +25,7 @@ function normalizar(D) {
   out.partidos = (out.partidos || []).map((p) => ({ ...p, hora: String(p.hora || '').slice(0, 5), dia: String(p.dia || '').slice(0, 10) }));
   out.actividades = (out.actividades || []).map((a) => ({ ...a, hora: String(a.hora || '').slice(0, 5), dia: String(a.dia || '').slice(0, 10) }));
   out.fechas = (out.fechas || []).map((f) => ({ ...f, dia_previsto: String(f.dia_previsto || '').slice(0, 10) }));
-  out.config.hora_primer_partido = String(out.config.hora_primer_partido || '20:30').slice(0, 5);
+  out.config.hora_primer_partido = String(out.config.hora_primer_partido || CONFIG_DEFECTO.hora_primer_partido).slice(0, 5);
   return out;
 }
 
@@ -43,8 +45,12 @@ export async function iniciarDatos({ alCambiar, alEstado } = {}) {
   let estado = null;
   let realtimeOk = false;
   let timerPolling = null;
+  let pausado = false;
+  let quitarCanal = null;
+  let canalN = 0; // cada canal abierto tiene su número: los avisos de un canal ya cerrado se ignoran
+  let sincronizando = null;
 
-  const almacen = { D: vacio(), db, recargar: null };
+  const almacen = { D: vacio(), db, recargar: null, get pausado() { return pausado; } };
 
   const ponerEstado = (e) => {
     if (e !== estado) {
@@ -78,7 +84,7 @@ export async function iniciarDatos({ alCambiar, alEstado } = {}) {
 
   const arrancarPolling = () => {
     if (timerPolling) return;
-    timerPolling = setInterval(() => { if (!realtimeOk) recargar(); }, POLLING_MS);
+    timerPolling = setInterval(() => { if (!realtimeOk && !pausado) recargar(); }, POLLING_MS);
   };
   const pararPolling = () => {
     clearInterval(timerPolling);
@@ -94,25 +100,52 @@ export async function iniciarDatos({ alCambiar, alEstado } = {}) {
 
   await recargar();
 
-  db.suscribir(
-    () => recargarPronto(),
-    (e) => {
-      const antes = realtimeOk;
-      realtimeOk = e === 'conectado';
-      if (realtimeOk) {
-        pararPolling();
-        if (!antes) recargarPronto(); // al volver, traer lo que cambió
-      } else {
-        arrancarPolling();
+  const abrirCanal = () => {
+    if (quitarCanal) return;
+    const n = ++canalN;
+    quitarCanal = db.suscribir(
+      () => { if (n === canalN && !pausado) recargarPronto(); },
+      (e) => {
+        if (n !== canalN || pausado) return;
+        const antes = realtimeOk;
+        realtimeOk = e === 'conectado';
+        if (realtimeOk) {
+          pararPolling();
+          if (!antes) recargarPronto(); // al volver, traer lo que cambió
+        } else {
+          arrancarPolling();
+        }
       }
-    }
-  );
+    ) || (() => {});
+  };
+  abrirCanal();
   arrancarPolling();
 
-  addEventListener('online', () => recargarPronto());
+  // Nadie mira: se suelta el canal en vivo y se frena el modo consulta.
+  almacen.pausar = () => {
+    if (pausado) return;
+    pausado = true;
+    canalN++;
+    realtimeOk = false;
+    pararPolling();
+    if (db.soltarCanales) db.soltarCanales();
+    else if (quitarCanal) quitarCanal();
+    quitarCanal = null;
+  };
+  // Trae los datos y vuelve a abrir el canal (al volver de la pausa o con el botón de actualizar).
+  almacen.actualizar = () => {
+    pausado = false;
+    abrirCanal();
+    arrancarPolling();
+    if (!sincronizando) sincronizando = recargar().finally(() => { sincronizando = null; });
+    return sincronizando;
+  };
+  almacen.reanudar = () => (pausado ? almacen.actualizar() : Promise.resolve(almacen.D));
+
+  addEventListener('online', () => { if (!pausado) recargarPronto(); });
   addEventListener('offline', () => ponerEstado('sin_conexion'));
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') recargarPronto();
+    if (document.visibilityState === 'visible' && !pausado) recargarPronto();
   });
 
   return almacen;

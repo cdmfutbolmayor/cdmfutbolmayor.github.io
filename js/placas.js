@@ -4,7 +4,7 @@ import {
   nombreCruce, esReprogramado, tieneResultado,
 } from './calculos.js';
 import { itemsDeFecha } from './fixture.js';
-import { fechaLarga, fechaLargaMin, hora, inicial, textoSobre, toISO } from './util.js';
+import { fechaCorta, fechaLarga, fechaLargaMin, hora, inicial, textoSobre, toISO } from './util.js';
 import { golesPorLado, hayPenales, mapaEquipos, nombreLado } from './ui.js';
 
 const W = 1080;
@@ -104,7 +104,7 @@ function dibujarEscudo(ctx, eq, cx, cy, d) {
 
 const imagenesListas = new Map();
 
-async function base(D, titulo, pie) {
+async function base(D, titulo, pie, alto = H) {
   await prepararFuentes();
   const c = cfg(D);
   const logo = await cargarImagen(new URL('../assets/logo-mitre-75.jpg', import.meta.url).href);
@@ -114,10 +114,10 @@ async function base(D, titulo, pie) {
   }
   const cv = document.createElement('canvas');
   cv.width = W;
-  cv.height = H;
+  cv.height = alto;
   const ctx = cv.getContext('2d');
   ctx.fillStyle = AZUL;
-  ctx.fillRect(0, 0, W, H);
+  ctx.fillRect(0, 0, W, alto);
 
   // Encabezado
   rect(ctx, 64, 60, 136, 168, 14, '#fff');
@@ -130,7 +130,7 @@ async function base(D, titulo, pie) {
 
   // Pie
   const prox = pie === undefined ? textoProxima(D) : pie;
-  if (prox) texto(ctx, prox, 64, 1290, { tam: 28, peso: 500, color: CLARO, maxW: W - 128 });
+  if (prox) texto(ctx, prox, 64, alto - 60, { tam: 28, peso: 500, color: CLARO, maxW: W - 128 });
   return { cv, ctx };
 }
 
@@ -369,6 +369,78 @@ export async function placaPlayoff(D) {
   return cv;
 }
 
+/** 7. Fixture completo de la 1ª fase: todas las fechas con día, hora, equipos y quién queda libre. Más alta que las otras. */
+export async function placaFixture(D) {
+  const eqs = mapaEquipos(D);
+  const fechas = fechasOrdenadas(D).filter((f) => f.fase === 'todos');
+  const activos = (D.equipos || []).filter((e) => e.activo !== false);
+  const bloques = fechas.map((f) => {
+    const partidos = itemsDeFecha(D, f).filter((x) => x.tipo === 'partido');
+    const juegan = new Set(partidos.flatMap((p) => [p.local_id, p.visitante_id]));
+    const libres = activos.filter((e) => !juegan.has(e.id));
+    return { f, partidos, libres };
+  });
+  const CAB = 56;
+  const FILA = 52;
+  const LIB = 40;
+  const altoBloque = (b) => CAB + 8 + b.partidos.length * FILA + (b.libres.length ? LIB : 0) + 10;
+  const GAP = 14;
+  const top = 290;
+  const total = bloques.reduce((a, b) => a + altoBloque(b), 0) + Math.max(bloques.length - 1, 0) * GAP;
+  const alto = Math.max(H, top + total + 110);
+  const { cv, ctx } = await base(D, 'Fixture', undefined, alto);
+  if (!bloques.length) {
+    texto(ctx, 'Todavía no se armó el fixture.', W / 2, 500, { tam: 36, color: '#fff', align: 'center' });
+    return cv;
+  }
+  const X = 64;
+  const AN = W - 128;
+  let y = top;
+  for (const b of bloques) {
+    const h = altoBloque(b);
+    rect(ctx, X, y, AN, h, 16, '#fff');
+    // Cabecera de la fecha
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect ? ctx.roundRect(X, y, AN, CAB, [16, 16, 0, 0]) : ctx.rect(X, y, AN, CAB);
+    ctx.fillStyle = '#e8eef7';
+    ctx.fill();
+    ctx.restore();
+    texto(ctx, `FECHA ${b.f.numero}`, X + 24, y + CAB / 2 + 2, { tam: 36, peso: 700, fam: TIT, color: AZUL });
+    texto(ctx, b.f.dia_previsto ? fechaLarga(b.f.dia_previsto) : 'Día a definir', X + AN - 24, y + CAB / 2 + 2, { tam: 30, peso: 700, fam: TIT, color: AZUL, align: 'right', maxW: 420 });
+    let fy = y + CAB + 8;
+    for (const p of b.partidos) {
+      const cy = fy + FILA / 2;
+      const reprog = esReprogramado(p, b.f);
+      const cajaW = reprog ? 190 : 104;
+      rect(ctx, X + 16, cy - 20, cajaW, 40, 8, reprog ? '#fff4e0' : AZUL);
+      texto(ctx, reprog ? `${fechaCorta(p.dia)} ${hora(p.hora)}` : hora(p.hora), X + 16 + cajaW / 2, cy + 1, { tam: 28, peso: 700, fam: TIT, color: reprog ? '#8a4b00' : '#fff', align: 'center', maxW: cajaW - 12 });
+      const jugado = tieneResultado(p) && p.estado !== 'programado';
+      const r = jugado ? ganadorPartido(p) : null;
+      const COL = 190; // ancho reservado a la hora, igual en todas las filas para que el "vs" quede alineado
+      const mx = X + 16 + COL + (AN - 16 - COL) / 2;
+      const medio = jugado ? 92 : 56;
+      texto(ctx, jugado ? `${p.goles_local} - ${p.goles_visitante}` : 'vs', mx, cy + 1, { tam: jugado ? 32 : 26, peso: 700, fam: TIT, color: jugado ? AZUL : '#4f5b6b', align: 'center', maxW: medio });
+      const ancho = mx - medio / 2 - (X + 16 + COL) - 64;
+      dibujarEscudo(ctx, eqs.get(p.local_id), mx - medio / 2 - 22, cy, 34);
+      dibujarEscudo(ctx, eqs.get(p.visitante_id), mx + medio / 2 + 22, cy, 34);
+      texto(ctx, nombreLado(p, 'local', eqs), mx - medio / 2 - 48, cy, { tam: 28, peso: r && r.ganador === p.local_id ? 700 : 600, align: 'right', maxW: ancho, min: 16 });
+      texto(ctx, nombreLado(p, 'visitante', eqs), mx + medio / 2 + 48, cy, { tam: 28, peso: r && r.ganador === p.visitante_id ? 700 : 600, maxW: ancho, min: 16 });
+      fy += FILA;
+    }
+    if (b.libres.length) {
+      ctx.fillStyle = '#e2e7ef';
+      ctx.fillRect(X + 16, fy + 2, AN - 32, 2);
+      const cy = fy + LIB / 2 + 4;
+      texto(ctx, 'Libre:', X + AN / 2 - 12, cy, { tam: 26, peso: 600, color: '#4f5b6b', align: 'right' });
+      dibujarEscudo(ctx, b.libres[0], X + AN / 2 + 14, cy, 28);
+      texto(ctx, b.libres.map((e) => e.nombre).join(', '), X + AN / 2 + 36, cy, { tam: 26, peso: 700, color: '#1a1a1a', maxW: AN / 2 - 60 });
+    }
+    y += h + GAP;
+  }
+  return cv;
+}
+
 // ── Compartir ──────────────────────────────────────────────
 
 /** Canvas → archivo PNG listo para compartir. */
@@ -410,6 +482,7 @@ export const TIPOS_PLACA = [
   { id: 'goleadores', texto: 'Goleadores' },
   { id: 'proxima', texto: 'Próxima fecha' },
   { id: 'playoff', texto: 'Cruces del playoff' },
+  { id: 'fixture', texto: 'Fixture completo' },
 ];
 
 export { NOMBRE_RONDA };

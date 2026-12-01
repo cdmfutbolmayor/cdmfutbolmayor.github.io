@@ -19,7 +19,7 @@ import {
   libresHTML, selectorFecha, icoTarjeta, textoFinAnticipado,
 } from './ui.js';
 import {
-  placaPartido, placaFecha, placaTabla, placaGoleadores, placaProxima, placaPlayoff, archivoDePlaca, compartirArchivo, TIPOS_PLACA,
+  placaPartido, placaFecha, placaTabla, placaGoleadores, placaProxima, placaPlayoff, placaFixture, archivoDePlaca, compartirArchivo, TIPOS_PLACA,
 } from './placas.js';
 
 const app = document.getElementById('app');
@@ -1637,8 +1637,9 @@ function placaPorTipo(tipo) {
     goleadores: () => placaGoleadores(D()),
     proxima: () => placaProxima(D()),
     playoff: () => placaPlayoff(D()),
+    fixture: () => placaFixture(D()),
   }[tipo];
-  const nombres = { fecha: `resultados-${f ? tituloFecha(f) : ''}`, tabla: 'tabla', goleadores: 'goleadores', proxima: 'proxima-fecha', playoff: 'playoff' };
+  const nombres = { fecha: `resultados-${f ? tituloFecha(f) : ''}`, tabla: 'tabla', goleadores: 'goleadores', proxima: 'proxima-fecha', playoff: 'playoff', fixture: 'fixture' };
   if (tipo === 'fecha' && !f) { aviso('Todavía no hay fechas.', 'error'); return; }
   mostrarPlaca(gen, nombres[tipo]);
 }

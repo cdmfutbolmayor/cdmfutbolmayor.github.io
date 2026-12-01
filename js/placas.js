@@ -369,7 +369,7 @@ export async function placaPlayoff(D) {
   return cv;
 }
 
-/** 7. Fixture completo de la 1ª fase: todas las fechas con día, hora, equipos y quién queda libre. Más alta que las otras. */
+/** 7. Fixture completo de la 1ª fase: todas las fechas con su día (tentativo), los partidos sin horario y quién queda libre. Más alta que las otras. */
 export async function placaFixture(D) {
   const eqs = mapaEquipos(D);
   const fechas = fechasOrdenadas(D).filter((f) => f.fase === 'todos');
@@ -387,7 +387,8 @@ export async function placaFixture(D) {
   const GAP = 14;
   const top = 290;
   const total = bloques.reduce((a, b) => a + altoBloque(b), 0) + Math.max(bloques.length - 1, 0) * GAP;
-  const alto = Math.max(H, top + total + 110);
+  const NOTA = 110;
+  const alto = Math.max(H, top + total + NOTA + 110);
   const { cv, ctx } = await base(D, 'Fixture', undefined, alto);
   if (!bloques.length) {
     texto(ctx, 'Todavía no se armó el fixture.', W / 2, 500, { tam: 36, color: '#fff', align: 'center' });
@@ -411,17 +412,19 @@ export async function placaFixture(D) {
     let fy = y + CAB + 8;
     for (const p of b.partidos) {
       const cy = fy + FILA / 2;
-      const reprog = esReprogramado(p, b.f);
-      const cajaW = reprog ? 190 : 104;
-      rect(ctx, X + 16, cy - 20, cajaW, 40, 8, reprog ? '#fff4e0' : AZUL);
-      texto(ctx, reprog ? `${fechaCorta(p.dia)} ${hora(p.hora)}` : hora(p.hora), X + 16 + cajaW / 2, cy + 1, { tam: 28, peso: 700, fam: TIT, color: reprog ? '#8a4b00' : '#fff', align: 'center', maxW: cajaW - 12 });
+      // Sin horarios: solo los partidos. Si uno se pasó a otro día, se marca el día a la izquierda.
+      const reprog = p.dia && b.f.dia_previsto && p.dia !== b.f.dia_previsto;
+      if (reprog) {
+        rect(ctx, X + 14, cy - 18, 118, 36, 8, '#fff4e0');
+        texto(ctx, fechaCorta(p.dia), X + 14 + 59, cy + 1, { tam: 26, peso: 700, fam: TIT, color: '#8a4b00', align: 'center', maxW: 106 });
+      }
       const jugado = tieneResultado(p) && p.estado !== 'programado';
       const r = jugado ? ganadorPartido(p) : null;
-      const COL = 190; // ancho reservado a la hora, igual en todas las filas para que el "vs" quede alineado
-      const mx = X + 16 + COL + (AN - 16 - COL) / 2;
+      const COL = 120; // lugar para la marca de otro día
+      const mx = X + AN / 2;
       const medio = jugado ? 92 : 56;
       texto(ctx, jugado ? `${p.goles_local} - ${p.goles_visitante}` : 'vs', mx, cy + 1, { tam: jugado ? 32 : 26, peso: 700, fam: TIT, color: jugado ? AZUL : '#4f5b6b', align: 'center', maxW: medio });
-      const ancho = mx - medio / 2 - (X + 16 + COL) - 64;
+      const ancho = mx - medio / 2 - (X + 16 + COL) - 52;
       dibujarEscudo(ctx, eqs.get(p.local_id), mx - medio / 2 - 22, cy, 34);
       dibujarEscudo(ctx, eqs.get(p.visitante_id), mx + medio / 2 + 22, cy, 34);
       texto(ctx, nombreLado(p, 'local', eqs), mx - medio / 2 - 48, cy, { tam: 28, peso: r && r.ganador === p.local_id ? 700 : 600, align: 'right', maxW: ancho, min: 16 });
@@ -438,6 +441,8 @@ export async function placaFixture(D) {
     }
     y += h + GAP;
   }
+  texto(ctx, 'Los días son tentativos y pueden cambiar.', W / 2, y + 30, { tam: 30, peso: 600, color: '#fff', align: 'center', maxW: W - 128 });
+  texto(ctx, 'En algunas fechas se pueden sumar partidos exhibición.', W / 2, y + 74, { tam: 30, peso: 600, color: '#fff', align: 'center', maxW: W - 128 });
   return cv;
 }
 

@@ -45,8 +45,28 @@ export function roundRobinConLibre(ids) {
  * Cada par se cruza una sola vez y, con n impar, cada número queda libre una sola vez.
  */
 export function plantillaFixture(n) {
+  if (n === 7) return PLANTILLA_7.map(([partidos, libre]) => ({
+    partidos: partidos.map(([local, visitante]) => ({ local, visitante })),
+    libre,
+  }));
   return roundRobinConLibre(Array.from({ length: n }, (_, i) => i + 1));
 }
+
+/**
+ * Fixture fijo para 7 equipos (el que se repartió impreso a los delegados).
+ * Por fecha: [[local, visitante] del 1º, 2º y 3º partido], libre.
+ * Cada equipo juega 2 veces en cada turno, es 3 veces local, queda libre una vez
+ * y nunca juega en el mismo turno dos fechas seguidas.
+ */
+export const PLANTILLA_7 = [
+  [[[7, 6], [2, 1], [3, 4]], 5],
+  [[[4, 1], [7, 3], [2, 5]], 6],
+  [[[5, 3], [6, 2], [4, 7]], 1],
+  [[[2, 4], [5, 7], [1, 6]], 3],
+  [[[1, 5], [6, 4], [3, 2]], 7],
+  [[[7, 2], [3, 1], [5, 6]], 4],
+  [[[6, 3], [4, 5], [1, 7]], 2],
+];
 
 /** Estado del sorteo: qué número tiene cada equipo activo y qué falta. */
 export function estadoSorteo(D) {

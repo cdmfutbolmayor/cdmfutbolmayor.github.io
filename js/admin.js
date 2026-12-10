@@ -7,6 +7,7 @@ import {
   nombreCruce, tieneResultado, CONFIG_DEFECTO, parsearOrigen,
   calcularSanciones, suspendidoPara, suspendidosProximaFecha, gruposParaSorteo, equiposParaDescalificar,
   resultadoSinJugadores, marcadorOficial, pesos, NOMBRE_TARJETA, claveJugadorDe,
+  cuerpoTecnicoDe, MAX_CUERPO_TECNICO,
 } from './calculos.js';
 import {
   armarFixture, armarPlayoff, moverFecha, puedeRegenerarFixture, itemsDeFecha, estadoSorteo, plantillaFixture, diasDeJuego,
@@ -53,6 +54,7 @@ const estado = {
   // Equipos
   equipo: null,
   nuevoJugador: '',
+  nuevoCt: '',
 };
 
 const D = () => almacen.D;
@@ -1127,8 +1129,11 @@ function detalleEquipo(e) {
       <label class="campo">Nombre del equipo<input data-equipo-campo="nombre" value="${esc(e.nombre)}" maxlength="40"></label>
       <label class="campo">Color (se usa cuando no hay escudo)<input type="color" data-equipo-campo="color" value="${esc(e.color || '#0b2d5b')}"></label>
 
-      <div style="display:flex;justify-content:space-between;align-items:baseline;border-top:1px solid var(--borde);padding-top:12px">
-        <span style="font-weight:700">Plantel</span><span class="ayuda">Opcional</span>
+    </section>
+    ${seccionCuerpoTecnico(e)}
+    <section class="tarjeta pad" aria-label="Jugadores">
+      <div style="display:flex;justify-content:space-between;align-items:baseline">
+        <span style="font-weight:700">Jugadores</span><span class="ayuda">Opcional</span>
       </div>
       ${jugadores.length ? jugadores.map((j) => {
         const g = golesDe(j);
@@ -1151,6 +1156,51 @@ function detalleEquipo(e) {
         : '<button class="btn peligro" data-accion="borrar-equipo">Borrar el equipo</button>'}
     </section>
     ${seccionDescalificar(e, jugo)}`;
+}
+
+/** Cuerpo técnico: hasta 3 personas, solo el nombre (sql/010). */
+function seccionCuerpoTecnico(e) {
+  const ct = cuerpoTecnicoDe(e);
+  const lleno = ct.length >= MAX_CUERPO_TECNICO;
+  return `<section class="tarjeta pad" aria-label="Cuerpo técnico">
+      <div style="display:flex;justify-content:space-between;align-items:baseline">
+        <span style="font-weight:700">Cuerpo técnico</span><span class="ayuda">Hasta ${MAX_CUERPO_TECNICO} personas · Opcional</span>
+      </div>
+      ${ct.length ? ct.map((p, i) => `<div class="gol-item"><span class="n">${esc(p.nombre)}</span>
+          <button class="btn-icono" data-accion="quitar-ct" data-i="${i}" aria-label="Quitar a ${esc(p.nombre)}">${ICONO.cerrar}</button></div>`).join('')
+        : '<span class="ayuda">Sin cuerpo técnico cargado.</span>'}
+      ${lleno ? '<span class="ayuda">Ya están las 3 personas. Para cambiar a alguien, primero quitalo.</span>'
+        : `<div style="display:flex;gap:8px">
+        <label for="nuevo-ct" class="sr">Nueva persona del cuerpo técnico</label>
+        <input id="nuevo-ct" class="entrada" style="flex:1;min-width:0" placeholder="Nombre y apellido" maxlength="60" value="${esc(estado.nuevoCt)}" data-nuevo-ct>
+        <button class="btn primario" data-accion="agregar-ct">Agregar</button>
+      </div>`}
+    </section>`;
+}
+
+async function agregarCuerpoTecnico() {
+  const e = D().equipos.find((x) => x.id === estado.equipo);
+  if (!e) return;
+  const ct = cuerpoTecnicoDe(e);
+  if (ct.length >= MAX_CUERPO_TECNICO) { aviso('El cuerpo técnico es de hasta 3 personas.', 'error'); return; }
+  const input = document.querySelector('[data-nuevo-ct]');
+  const nombre = normalizarNombre(input ? input.value : estado.nuevoCt).slice(0, 60);
+  if (!nombre) { input?.focus(); return; }
+  if (ct.some((p) => p.nombre.toLowerCase() === nombre.toLowerCase())) { aviso('Esa persona ya está en el cuerpo técnico.', 'info'); return; }
+  estado.nuevoCt = '';
+  const r = await guardarCuerpoTecnico(e, [...ct, { nombre }], 'Agregado al cuerpo técnico');
+  if (!r) { estado.nuevoCt = nombre; render(); }
+  document.querySelector('[data-nuevo-ct]')?.focus();
+}
+
+/** Se guarda la lista entera: se cambia ya en memoria para que la próxima carga parta de lo último. */
+async function guardarCuerpoTecnico(e, lista, ok) {
+  e.cuerpo_tecnico = lista;
+  render();
+  const r = await guardar(() => db.actualizar('equipos', e.id, { cuerpo_tecnico: lista }), ok ? { ok } : {});
+  // Si la base lo rechazó (no por falta de conexión), se vuelve a mostrar lo guardado
+  if (!r && estado.conectado !== false) await almacen.recargar().catch(() => {});
+  return r;
 }
 
 /** Descalificar (solo admin): con 2 partidos no presentados lo pide el reglamento. */
@@ -1803,7 +1853,7 @@ const acciones = {
 
   // Equipos
   'nuevo-equipo': () => nuevoEquipo(),
-  'abrir-equipo': (b) => { estado.equipo = b.dataset.id; estado.nuevoJugador = ''; render(); scrollTo(0, 0); },
+  'abrir-equipo': (b) => { estado.equipo = b.dataset.id; estado.nuevoJugador = ''; estado.nuevoCt = ''; render(); scrollTo(0, 0); },
   'cerrar-equipo': () => { estado.equipo = null; render(); },
   'agregar-jugador': async () => {
     const input = document.querySelector('[data-nuevo-jugador]');
@@ -1829,6 +1879,15 @@ const acciones = {
     const j = D().jugadores.find((x) => x.id === b.dataset.id);
     const ok = await confirmar(`¿Quitar a ${j.nombre} del plantel? Sus goles quedan cargados igual.`, { si: 'Quitar', peligro: true });
     if (ok) await guardar(() => db.borrar('jugadores', [j.id]));
+  },
+  'agregar-ct': () => agregarCuerpoTecnico(),
+  'quitar-ct': async (b) => {
+    const e = D().equipos.find((x) => x.id === estado.equipo);
+    const ct = cuerpoTecnicoDe(e);
+    const p = ct[Number(b.dataset.i)];
+    if (!p) return;
+    const ok = await confirmar(`¿Quitar a ${p.nombre} del cuerpo técnico?`, { si: 'Quitar', peligro: true });
+    if (ok) await guardarCuerpoTecnico(e, ct.filter((x) => x !== p));
   },
   'quitar-escudo': () => guardar(() => db.actualizar('equipos', estado.equipo, { escudo_url: null })),
   'desactivar-equipo': async () => {
@@ -1930,11 +1989,13 @@ document.addEventListener('click', (e) => {
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter') return;
   if (e.target.matches('[data-nuevo-jugador]')) { e.preventDefault(); acciones['agregar-jugador'](); }
+  if (e.target.matches('[data-nuevo-ct]')) { e.preventDefault(); acciones['agregar-ct'](); }
 });
 
 document.addEventListener('input', (e) => {
   const t = e.target;
   if (t.matches('[data-nuevo-jugador]')) estado.nuevoJugador = t.value;
+  if (t.matches('[data-nuevo-ct]')) estado.nuevoCt = t.value;
 });
 
 document.addEventListener('change', async (e) => {

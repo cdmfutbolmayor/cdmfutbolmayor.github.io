@@ -44,6 +44,24 @@ export const NOMBRE_DESEMPATE = {
  * no suman para la acumulación y en fair play cuentan como una roja (3 puntos).
  */
 export const NOMBRE_TARJETA = { amarilla: 'Amarilla', roja: 'Roja', doble_amarilla: 'Doble amarilla' };
+
+// ── Cuerpo técnico (sql/010) ──
+export const MAX_CUERPO_TECNICO = 3;
+/** Cuerpo técnico del equipo, limpio: [{ nombre }], sin vacíos ni repetidos, hasta 3. */
+export function cuerpoTecnicoDe(equipo) {
+  const lista = Array.isArray(equipo && equipo.cuerpo_tecnico) ? equipo.cuerpo_tecnico : [];
+  const vistos = new Set();
+  const out = [];
+  for (const x of lista) {
+    const nombre = String((x && x.nombre) || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    const k = nombre.toLowerCase();
+    if (!nombre || vistos.has(k)) continue;
+    vistos.add(k);
+    out.push({ nombre });
+    if (out.length === MAX_CUERPO_TECNICO) break;
+  }
+  return out;
+}
 export const PUNTOS_FAIR_PLAY = { amarilla: 1, roja: 3 };
 
 export const NOMBRE_RONDA = {

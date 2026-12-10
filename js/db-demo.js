@@ -2,7 +2,7 @@
 // Se usa cuando js/config.js no tiene los datos de Supabase. Sirve para probar sin tocar la base real.
 // Imita lo importante de la base real: roles (admin / cargador), el marcador que sale de los goles,
 // los cambios de estado con sus permisos y el avance de cruces del playoff.
-import { CONFIG_DEFECTO, resolverCruces, parsearOrigen, marcadorOficial, cambiosPorDescalificacion } from './calculos.js';
+import { CONFIG_DEFECTO, resolverCruces, parsearOrigen, marcadorOficial, cambiosPorDescalificacion, MAX_CUERPO_TECNICO } from './calculos.js';
 import { SinConexion } from './db.js';
 
 const CLAVE = 'nocturno-demo-v1';
@@ -10,7 +10,7 @@ const CLAVE_SESION = 'nocturno-demo-sesion';
 const TABLAS = ['equipos', 'jugadores', 'fechas', 'partidos', 'goles', 'actividades', 'tarjetas', 'sanciones'];
 
 const DEFECTOS = {
-  equipos: { color: '#0b2d5b', escudo_url: null, activo: true, numero_sorteo: null, descalificado: false, orden_desempate: null },
+  equipos: { color: '#0b2d5b', escudo_url: null, activo: true, numero_sorteo: null, descalificado: false, orden_desempate: null, cuerpo_tecnico: [] },
   jugadores: { activo: true },
   fechas: { nombre: null },
   partidos: {
@@ -176,6 +176,10 @@ export function crear() {
       // Guardia (sql/009): descalificar y el sorteo de desempate, solo admin
       if (tabla === 'equipos' && f && rolDe(s) !== 'admin'
         && ['descalificado', 'orden_desempate'].some((k) => k in cambios && cambios[k] !== f[k])) throw new Error(SIN_PERMISO);
+      // Como el check de sql/010: hasta 3 personas en el cuerpo técnico
+      if (tabla === 'equipos' && 'cuerpo_tecnico' in cambios && (!Array.isArray(cambios.cuerpo_tecnico) || cambios.cuerpo_tecnico.length > MAX_CUERPO_TECNICO)) {
+        throw new Error('El cuerpo técnico es de hasta 3 personas.');
+      }
       if (f) Object.assign(f, cambios, tabla === 'partidos' ? { updated_at: new Date().toISOString() } : {});
       if (tabla === 'goles' && f) recalcular(s, [f.partido_id]);
       guardar(s);

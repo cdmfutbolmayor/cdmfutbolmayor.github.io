@@ -21,6 +21,9 @@ function chequear({ data, error }) {
     if (/cruce sin definir/i.test(error.message || '')) throw new Error('Este cruce todavía no está definido.');
     // Función nueva que todavía no está en la base (falta correr su SQL)
     if (error.code === 'PGRST202') throw new Error('Esta opción todavía no está disponible. Avisale a un admin.');
+    // Columna nueva que todavía no está en la base (por ejemplo cuerpo_tecnico antes de sql/010)
+    if (error.code === 'PGRST204') throw new Error('Esta opción todavía no está disponible. Avisale a un admin.');
+    if (/cuerpo_tecnico/i.test(error.message || '')) throw new Error('El cuerpo técnico es de hasta 3 personas, con nombre.');
     const e = new Error('No se pudo guardar.');
     e.detalle = error;
     throw e;

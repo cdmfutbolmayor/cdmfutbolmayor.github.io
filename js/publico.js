@@ -5,7 +5,7 @@ import { MODO } from './db.js';
 import {
   cfg, calcularTabla, calcularGoleadores, calcularValla, leyendaZonas, textoDesempate, fechasOrdenadas, fechaEnCurso,
   esReprogramado, armarCruces, hayPlayoff, primeraFaseTerminada, podio, ganadorPartido, NOMBRE_RONDA,
-  nombreCruce, tieneResultado,
+  nombreCruce, tieneResultado, cuerpoTecnicoDe,
 } from './calculos.js';
 import { itemsDeFecha } from './fixture.js';
 import { esc, plural, fechaLarga, hora } from './util.js';
@@ -143,6 +143,7 @@ function detalleEquipo(D, f) {
   const fechas = new Map((D.fechas || []).map((x) => [x.id, x]));
   const goleadores = calcularGoleadores(D).filter((g) => g.equipo_id === f.equipo_id);
   const plantel = (D.jugadores || []).filter((j) => j.equipo_id === f.equipo_id && j.activo !== false);
+  const ct = cuerpoTecnicoDe(eqs.get(f.equipo_id));
   const golesDe = (j) => {
     const g = goleadores.find((x) => x.jugador_id === j.id || (!x.jugador_id && x.nombre.trim().toLowerCase() === j.nombre.trim().toLowerCase()));
     return g ? g.goles : 0;
@@ -207,10 +208,14 @@ function detalleEquipo(D, f) {
       <div class="stats">${[['PJ', f.pj], ['G', f.g], ['E', f.e], ['P', f.p], ['GF', f.gf], ['GC', f.gc]]
         .map(([k, v]) => `<div><b>${v}</b><span>${k}</span></div>`).join('')}</div>
     </section>
+    ${ct.length ? `<section class="tarjeta" aria-label="Cuerpo técnico">
+      <div class="tarjeta-cab">Cuerpo técnico</div>
+      ${ct.map((x) => `<div class="fila"><span style="flex:1;font-weight:500">${esc(x.nombre)}</span></div>`).join('')}
+    </section>` : ''}
     <section class="tarjeta">
-      <div class="tarjeta-cab"><span style="flex:1">Plantel</span><span>Goles</span></div>
+      <div class="tarjeta-cab"><span style="flex:1">Jugadores</span><span>Goles</span></div>
       ${filasJug.length ? filasJug.map((j) => `<div class="fila"><span style="flex:1;font-weight:500">${esc(j.nombre)}</span>${cuentaTarjetas(j)}<span class="num-grande ${j.goles ? '' : 'cero'}">${j.goles || '–'}</span></div>`).join('')
-        : '<div class="vacio" style="text-align:left">Todavía no se cargó el plantel de este equipo.</div>'}
+        : '<div class="vacio" style="text-align:left">Todavía no se cargaron los jugadores de este equipo.</div>'}
     </section>
     <section class="tarjeta">
       <div class="tarjeta-cab">Partidos</div>

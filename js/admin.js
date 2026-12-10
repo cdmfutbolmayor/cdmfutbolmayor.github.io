@@ -17,7 +17,7 @@ import { protegerSalida } from './salida.js';
 import { elegirJugador } from './elegir-jugador.js';
 import {
   ICONO, escudo, mapaEquipos, nombreLado, aviso, dialogo, confirmar, hayPenales, lineaPartido, extrasPartido, filaActividad,
-  libresHTML, selectorFecha, icoTarjeta, textoFinAnticipado,
+  libresHTML, selectorFecha, icoTarjeta, textoFinAnticipado, insigniasJugador, leyendaInsignias, INSIGNIAS,
 } from './ui.js';
 import {
   placaPartido, placaFecha, placaTabla, placaGoleadores, placaProxima, placaPlayoff, placaFixture, archivoDePlaca, compartirArchivo, TIPOS_PLACA,
@@ -1135,9 +1135,13 @@ function detalleEquipo(e) {
       <div style="display:flex;justify-content:space-between;align-items:baseline">
         <span style="font-weight:700">Jugadores</span><span class="ayuda">Opcional</span>
       </div>
+      ${jugadores.length ? `${leyendaInsignias()}<span class="ayuda">Tocá P o V al lado de cada jugador para marcarlo o desmarcarlo.</span>` : ''}
       ${jugadores.length ? jugadores.map((j) => {
         const g = golesDe(j);
-        return `<div class="gol-item"><span class="n">${esc(j.nombre)}</span><small>${g ? plural(g, 'gol', 'goles') : ''}</small>
+        const marcas = INSIGNIAS.map((x) => `<button class="marca-jugador ${x.campo}" data-accion="marcar-jugador" data-id="${j.id}" data-campo="${x.campo}"
+            aria-pressed="${j[x.campo] ? 'true' : 'false'}" aria-label="${x.nombre}: ${esc(j.nombre)}" title="${x.nombre}">${x.letra}</button>`).join('');
+        return `<div class="gol-item"><span class="n">${esc(j.nombre)}${insigniasJugador(j)}</span><small>${g ? plural(g, 'gol', 'goles') : ''}</small>
+          ${marcas}
           <button class="btn-icono" data-accion="quitar-jugador" data-id="${j.id}" aria-label="Quitar a ${esc(j.nombre)}">${ICONO.cerrar}</button></div>`;
       }).join('') : '<span class="ayuda">Sin jugadores cargados. Los goles se pueden cargar igual escribiendo el nombre.</span>'}
       <div style="display:flex;gap:8px">
@@ -1874,6 +1878,12 @@ const acciones = {
     if (!r.valor) return;
     const nombres = String(r.datos.lista || '').split(/\r?\n/).map((s) => s.replace(/^\s*\d+[.)-]?\s*/, ''));
     await agregarJugadores(estado.equipo, nombres);
+  },
+  'marcar-jugador': async (b) => {
+    const j = D().jugadores.find((x) => x.id === b.dataset.id);
+    const campo = b.dataset.campo;
+    if (!j || !INSIGNIAS.some((x) => x.campo === campo)) return;
+    await guardar(() => db.actualizar('jugadores', j.id, { [campo]: !j[campo] }));
   },
   'quitar-jugador': async (b) => {
     const j = D().jugadores.find((x) => x.id === b.dataset.id);

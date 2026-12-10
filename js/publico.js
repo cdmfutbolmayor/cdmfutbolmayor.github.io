@@ -12,7 +12,7 @@ import { esc, plural, fechaLarga, hora } from './util.js';
 import { protegerSalida } from './salida.js';
 import {
   escudo, mapaEquipos, nombreLado, hayPenales, partidoVisible, icoTarjeta,
-  filaPartido, filaActividad, selectorFecha, libresHTML,
+  filaPartido, filaActividad, selectorFecha, libresHTML, insigniasJugador, leyendaInsignias,
 } from './ui.js';
 
 const PESTANAS = [
@@ -148,7 +148,7 @@ function detalleEquipo(D, f) {
     const g = goleadores.find((x) => x.jugador_id === j.id || (!x.jugador_id && x.nombre.trim().toLowerCase() === j.nombre.trim().toLowerCase()));
     return g ? g.goles : 0;
   };
-  const filasJug = plantel.map((j) => ({ nombre: j.nombre, goles: golesDe(j), id: j.id }));
+  const filasJug = plantel.map((j) => ({ nombre: j.nombre, goles: golesDe(j), id: j.id, primera: !!j.primera, veterano: !!j.veterano }));
   // Goleadores que no están en el plantel (se cargaron solo con el nombre)
   for (const g of goleadores) {
     const yaEsta = filasJug.some((x) => x.nombre.trim().toLowerCase() === g.nombre.trim().toLowerCase());
@@ -214,8 +214,9 @@ function detalleEquipo(D, f) {
     </section>` : ''}
     <section class="tarjeta">
       <div class="tarjeta-cab"><span style="flex:1">Jugadores</span><span>Goles</span></div>
-      ${filasJug.length ? filasJug.map((j) => `<div class="fila"><span style="flex:1;font-weight:500">${esc(j.nombre)}</span>${cuentaTarjetas(j)}<span class="num-grande ${j.goles ? '' : 'cero'}">${j.goles || '–'}</span></div>`).join('')
+      ${filasJug.length ? filasJug.map((j) => `<div class="fila"><span style="flex:1;font-weight:500">${esc(j.nombre)}${insigniasJugador(j)}</span>${cuentaTarjetas(j)}<span class="num-grande ${j.goles ? '' : 'cero'}">${j.goles || '–'}</span></div>`).join('')
         : '<div class="vacio" style="text-align:left">Todavía no se cargaron los jugadores de este equipo.</div>'}
+      ${leyendaInsignias(filasJug)}
     </section>
     <section class="tarjeta">
       <div class="tarjeta-cab">Partidos</div>

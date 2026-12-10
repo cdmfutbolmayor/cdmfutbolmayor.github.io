@@ -281,3 +281,23 @@ export async function confirmar(texto, { si = 'Sí', no = 'Cancelar', peligro = 
   });
   return r.valor === true;
 }
+
+// ── Marcas de jugador: Primera (P) y Veterano (V) ───────────
+
+export const INSIGNIAS = [
+  { campo: 'primera', letra: 'P', nombre: 'Primera', explica: 'Firmó 5 o más planillas en una liga de Primera división' },
+  { campo: 'veterano', letra: 'V', nombre: 'Veterano', explica: '35 años o más' },
+];
+
+/** Las insignias P / V de un jugador (vacío si no tiene ninguna). */
+export function insigniasJugador(j) {
+  return INSIGNIAS.filter((x) => j && j[x.campo])
+    .map((x) => `<span class="insignia ${x.campo}" title="${x.nombre}: ${x.explica}" aria-label="${x.nombre}">${x.letra}</span>`).join('');
+}
+
+/** Leyenda de las insignias. Si se pasa la lista de jugadores, muestra solo las que aparecen en ella. */
+export function leyendaInsignias(jugadores = null) {
+  const lista = jugadores ? INSIGNIAS.filter((x) => jugadores.some((j) => j && j[x.campo])) : INSIGNIAS;
+  if (!lista.length) return '';
+  return `<div class="leyenda-insignias">${lista.map((x) => `<span><span class="insignia ${x.campo}" aria-hidden="true">${x.letra}</span><span><b>${x.nombre}</b>: ${x.explica}</span></span>`).join('')}</div>`;
+}

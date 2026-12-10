@@ -11,7 +11,7 @@ const TABLAS = ['equipos', 'jugadores', 'fechas', 'partidos', 'goles', 'activida
 
 const DEFECTOS = {
   equipos: { color: '#0b2d5b', escudo_url: null, activo: true, numero_sorteo: null, descalificado: false, orden_desempate: null, cuerpo_tecnico: [] },
-  jugadores: { activo: true },
+  jugadores: { activo: true, primera: false, veterano: false },
   fechas: { nombre: null },
   partidos: {
     ronda: 'todos', llave: null, local_id: null, visitante_id: null, local_origen: null, visitante_origen: null,

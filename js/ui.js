@@ -193,7 +193,8 @@ export function icoPelota() {
 
 /** "×2" si hizo más de uno; "(e/c)" si fue en contra. */
 export function textoCuenta(x) {
-  return `${x.enContra ? ' (e/c)' : ''}${x.n > 1 ? ` ×${x.n}` : ''}`;
+  // Espacio que no corta: "(e/c)" y "×N" no quedan solos en otro renglón
+  return `${x.enContra ? '\u00a0(e/c)' : ''}${x.n > 1 ? `\u00a0×${x.n}` : ''}`;
 }
 
 /**
@@ -207,8 +208,8 @@ export function filaPartido(D, p, fecha, eqs) {
   const inc = visible ? incidenciasPartido(D, p) : null;
   const items = (l) => {
     if (!inc) return '';
-    const g = inc[l].goles.map((x) => `<span class="inc">${icoPelota()}${esc(x.corto)}${esc(textoCuenta(x))}</span>`);
-    const r = inc[l].expulsados.map((x) => `<span class="inc">${icoTarjeta('roja')}${esc(x.corto)}</span>`);
+    const g = inc[l].goles.map((x) => `<span class="inc">${icoPelota()}<span>${esc(x.nombre)}${esc(textoCuenta(x))}</span></span>`);
+    const r = inc[l].expulsados.map((x) => `<span class="inc">${icoTarjeta('roja')}<span>${esc(x.nombre)}</span></span>`);
     return [...g, ...r].join('');
   };
   const il = items('local');

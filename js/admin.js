@@ -7,7 +7,7 @@ import {
   nombreCruce, tieneResultado, CONFIG_DEFECTO, parsearOrigen,
   calcularSanciones, suspendidoPara, suspendidosProximaFecha, gruposParaSorteo, equiposParaDescalificar,
   resultadoSinJugadores, marcadorOficial, pesos, NOMBRE_TARJETA, claveJugadorDe,
-  cuerpoTecnicoDe, MAX_CUERPO_TECNICO,
+  cuerpoTecnicoDe, MAX_CUERPO_TECNICO, tarjetasParaMostrar,
 } from './calculos.js';
 import {
   armarFixture, armarPlayoff, moverFecha, puedeRegenerarFixture, itemsDeFecha, estadoSorteo, plantillaFixture, diasDeJuego,
@@ -298,9 +298,9 @@ function resumenCarga(p) {
   if (p.estado !== 'en_juego' && p.estado !== 'finalizado') return '';
   const nombre = nombreDe(p.actualizado_por);
   const goles = D().goles.filter((g) => g.partido_id === p.id).length;
-  const tarj = (D().tarjetas || []).filter((t) => t.partido_id === p.id);
-  const am = tarj.filter((t) => t.tipo === 'amarilla').length;
-  const ro = tarj.filter((t) => t.tipo === 'roja' || t.tipo === 'doble_amarilla').length;
+  const tarj = tarjetasParaMostrar(D(), new Set([p.id])); // la doble amarilla es 1 roja
+  const am = tarj.reduce((s, x) => s + x.amarillas, 0);
+  const ro = tarj.reduce((s, x) => s + x.rojas, 0);
   const partes = [];
   if (nombre) partes.push(p.estado === 'en_juego' ? `Lo está cargando ${nombre}` : `Cargó ${nombre}`);
   if (goles) partes.push(plural(goles, 'gol', 'goles'));

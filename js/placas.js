@@ -5,7 +5,7 @@ import {
 } from './calculos.js';
 import { itemsDeFecha } from './fixture.js';
 import { fechaCorta, fechaLarga, fechaLargaMin, hora, inicial, textoSobre, toISO } from './util.js';
-import { golesPorLado, hayPenales, mapaEquipos, nombreLado, textoFinAnticipado } from './ui.js';
+import { golesPorLado, hayPenales, mapaEquipos, nombreLado, textoFinAnticipado, textoCuenta } from './ui.js';
 
 const W = 1080;
 const H = 1350;
@@ -83,7 +83,7 @@ function texto(ctx, t, x, y, { maxW = 9999, tam = 30, peso = 600, fam = TXT, col
  * `max` renglones, achica la letra hasta `min`. Devuelve { lineas, tam }.
  */
 function partirLineas(ctx, t, maxW, { tam = 30, peso = 600, fam = TXT, max = 2, min = 18 } = {}) {
-  const palabras = String(t ?? '').trim().split(/\s+/).filter(Boolean);
+  const palabras = String(t ?? '').trim().split(/[^\S\u00a0]+/).filter(Boolean); // el espacio que no corta une palabras
   for (let s = tam; s >= min; s--) {
     fuente(ctx, peso, s, fam);
     const lineas = [];
@@ -223,7 +223,7 @@ function nombreFecha(D, f) {
 // ── Filas comunes ──────────────────────────────────────────
 
 // Fila de resultado: escudos grandes con el nombre abajo (hasta 2 renglones), el marcador en el medio y,
-// debajo de cada equipo, los goleadores (pelotita + apellido, ×N) y los expulsados (tarjeta roja; la doble
+// debajo de cada equipo, los goleadores (pelotita + nombre completo, ×N) y los expulsados (tarjeta roja; la doble
 // amarilla también). Sin amarillas. Primero se mide (para saber el alto) y después se dibuja.
 const RES = { padArriba: 26, escudo: 120, gapNombre: 14, tamNom: 32, gapInc: 14, inc: 40, tamInc: 28, fin: 44, padAbajo: 26, sep: 280, nomW: 380 };
 
@@ -233,14 +233,18 @@ function medirResultado(ctx, D, p, eqs) {
   const visible = p.estado === 'en_juego' || p.estado === 'finalizado';
   const inc = visible ? incidenciasPartido(D, p) : null;
   const items = (l) => (inc ? [
-    ...inc[l].goles.map((x) => ({ tipo: 'gol', texto: `${x.corto}${x.enContra ? ' (e/c)' : ''}${x.n > 1 ? ` ×${x.n}` : ''}` })),
-    ...inc[l].expulsados.map((x) => ({ tipo: 'roja', texto: x.corto })),
-  ] : []);
+    ...inc[l].goles.map((x) => ({ tipo: 'gol', texto: `${x.nombre}${textoCuenta(x)}` })),
+    ...inc[l].expulsados.map((x) => ({ tipo: 'roja', texto: x.nombre })),
+  ] : []).map((it) => {
+    // Nombre completo: si no entra, pasa a otro renglón (la letra no se achica y no se corta)
+    const partes = partirLineas(ctx, it.texto, RES.nomW - 60, { tam: RES.tamInc, peso: 500, max: 3, min: RES.tamInc });
+    return { ...it, partes, alto: Math.max(RES.inc, partes.lineas.length * RES.tamInc * 1.2 + 8) };
+  });
   const m = { r, nom: { local: nombre('local'), visitante: nombre('visitante') }, inc: { local: items('local'), visitante: items('visitante') } };
   m.fin = textoFinAnticipado(p, eqs);
   const altoNom = Math.max(m.nom.local.lineas.length * m.nom.local.tam, m.nom.visitante.lineas.length * m.nom.visitante.tam) * 1.2;
-  const nInc = Math.max(m.inc.local.length, m.inc.visitante.length);
-  m.alto = RES.padArriba + RES.escudo + RES.gapNombre + altoNom + (nInc ? RES.gapInc + nInc * RES.inc : 0) + (m.fin ? RES.fin : 0) + RES.padAbajo;
+  const altoInc = Math.max(...['local', 'visitante'].map((l) => m.inc[l].reduce((t, it) => t + it.alto, 0)));
+  m.alto = RES.padArriba + RES.escudo + RES.gapNombre + altoNom + (altoInc ? RES.gapInc + altoInc : 0) + (m.fin ? RES.fin : 0) + RES.padAbajo;
   m.altoNom = altoNom;
   return m;
 }
@@ -259,19 +263,22 @@ function dibujarResultado(ctx, p, m, y, h, eqs) {
     : hora(p.hora);
   texto(ctx, marcador, cx, cy + 2, { tam: 52, peso: 700, fam: TIT, color: '#fff', align: 'center', maxW: cajaW - 16 });
   const yNom = cy + RES.escudo / 2 + RES.gapNombre + m.altoNom / 2;
-  const yInc = cy + RES.escudo / 2 + RES.gapNombre + m.altoNom + RES.gapInc + RES.inc / 2;
+  const yInc = cy + RES.escudo / 2 + RES.gapNombre + m.altoNom + RES.gapInc;
   for (const [l, x] of [['local', cx - RES.sep], ['visitante', cx + RES.sep]]) {
     dibujarEscudo(ctx, eqs.get(p[`${l}_id`]), x, cy, RES.escudo);
     escribirLineas(ctx, m.nom[l], x, yNom, { peso: m.r && m.r.ganador === p[`${l}_id`] ? 700 : 500 });
-    m.inc[l].forEach((it, i) => {
-      const yy = yInc + i * RES.inc;
-      const { lineas, tam } = partirLineas(ctx, it.texto, RES.nomW - 40, { tam: RES.tamInc, peso: 500, max: 1 });
+    let yy = yInc;
+    for (const it of m.inc[l]) {
+      const { lineas, tam } = it.partes;
       fuente(ctx, 500, tam);
-      const ancho = ctx.measureText(lineas[0]).width;
+      const ancho = Math.max(...lineas.map((t) => ctx.measureText(t).width));
       const x0 = x - (ancho + 34) / 2; // ícono (24) + espacio (10) + texto, centrado bajo el equipo
-      if (it.tipo === 'gol') dibujarPelota(ctx, x0 + 12, yy, 24); else dibujarRoja(ctx, x0 + 12, yy, 26);
-      escribirLineas(ctx, { lineas, tam }, x0 + 34, yy, { peso: 500, align: 'left', color: '#1a1a1a' });
-    });
+      const cyItem = yy + it.alto / 2;
+      const yIcono = cyItem - ((lineas.length - 1) * tam * 1.2) / 2; // a la altura del 1er renglón
+      if (it.tipo === 'gol') dibujarPelota(ctx, x0 + 12, yIcono, 24); else dibujarRoja(ctx, x0 + 12, yIcono, 26);
+      escribirLineas(ctx, { lineas, tam }, x0 + 34, cyItem, { peso: 500, align: 'left', color: '#1a1a1a' });
+      yy += it.alto;
+    }
   }
   if (m.fin) texto(ctx, m.fin, cx, y + extra + m.alto - RES.padAbajo - RES.fin / 2, { tam: 26, peso: 600, color: '#8a4b00', align: 'center', maxW: W - 200 });
 }
@@ -310,12 +317,17 @@ export async function placaPartido(D, partidoId) {
   if (!gl.length && !gv.length) {
     texto(ctx, jugado ? 'Sin goles cargados' : '', W / 2, 760, { tam: 30, peso: 500, color: '#4f5b6b', align: 'center' });
   }
-  const filas = Math.max(gl.length, gv.length);
-  const paso = Math.min(56, 440 / Math.max(filas, 1));
-  for (let i = 0; i < filas; i++) {
-    const y = 750 + i * paso;
-    if (gl[i]) texto(ctx, gl[i], 500, y, { tam: 32, peso: 500, color: '#1a1a1a', align: 'right', maxW: 400 });
-    if (gv[i]) texto(ctx, gv[i], 580, y, { tam: 32, peso: 500, color: '#1a1a1a', maxW: 400 });
+  // Nombre completo: si no entra, pasa a otro renglón (no se corta con "…")
+  const partir = (t) => partirLineas(ctx, t, 400, { tam: 32, peso: 500, max: 3, min: 24 });
+  const pl = gl.map(partir);
+  const pv = gv.map(partir);
+  const altoDe = (x) => (x ? x.lineas.length * x.tam * 1.2 + 16 : 0);
+  let y = 735;
+  for (let i = 0; i < Math.max(pl.length, pv.length); i++) {
+    const h = Math.max(altoDe(pl[i]), altoDe(pv[i]));
+    if (pl[i]) escribirLineas(ctx, pl[i], 500, y + h / 2, { peso: 500, align: 'right' });
+    if (pv[i]) escribirLineas(ctx, pv[i], 580, y + h / 2, { peso: 500, align: 'left' });
+    y += h;
   }
   return cv;
 }

@@ -5,7 +5,7 @@ import { MODO } from './db.js';
 import {
   cfg, calcularTabla, calcularGoleadores, calcularValla, leyendaZonas, textoDesempate, fechasOrdenadas, fechaEnCurso,
   esReprogramado, armarCruces, hayPlayoff, primeraFaseTerminada, podio, ganadorPartido, NOMBRE_RONDA,
-  nombreCruce, tieneResultado, cuerpoTecnicoDe, COLUMNAS_TABLA, valorColumna, incidenciasPartido,
+  nombreCruce, tieneResultado, cuerpoTecnicoDe, COLUMNAS_TABLA, valorColumna, incidenciasPartido, tarjetasParaMostrar,
 } from './calculos.js';
 import { itemsDeFecha } from './fixture.js';
 import { esc, plural, fechaLarga, hora } from './util.js';
@@ -225,17 +225,17 @@ function detalleEquipo(D, f) {
     const yaEsta = filasJug.some((x) => x.nombre.trim().toLowerCase() === g.nombre.trim().toLowerCase());
     if (!yaEsta) filasJug.push({ nombre: g.nombre, goles: g.goles });
   }
-  // Tarjetas del equipo (solo de partidos en juego o terminados)
+  // Tarjetas del equipo (solo de partidos en juego o terminados). La doble amarilla es 1 roja y sus amarillas no suman.
   const visibles = new Set((D.partidos || []).filter(partidoVisible).map((p) => p.id));
-  const tarjetasEq = (D.tarjetas || []).filter((t) => t.equipo_id === f.equipo_id && visibles.has(t.partido_id));
-  for (const t of tarjetasEq) {
-    const k = String(t.jugador_nombre || '').trim().toLowerCase();
+  for (const t of tarjetasParaMostrar(D, visibles).filter((x) => x.equipo_id === f.equipo_id)) {
+    const k = String(t.nombre || '').trim().toLowerCase();
     let fila = filasJug.find((x) => (t.jugador_id && x.id === t.jugador_id) || x.nombre.trim().toLowerCase() === k);
-    if (!fila) { fila = { nombre: String(t.jugador_nombre).trim(), goles: 0 }; filasJug.push(fila); }
-    fila[t.tipo] = (fila[t.tipo] || 0) + 1;
+    if (!fila) { fila = { nombre: String(t.nombre).trim(), goles: 0 }; filasJug.push(fila); }
+    fila.amarilla = (fila.amarilla || 0) + t.amarillas;
+    fila.roja = (fila.roja || 0) + t.rojas;
   }
-  const cuentaTarjetas = (j) => ['amarilla', 'doble_amarilla', 'roja'].filter((x) => j[x])
-    .map((x) => `<span class="cuenta-tarjetas">${icoTarjeta(x)}${j[x]}</span>`).join('');
+  const cuentaTarjetas = (j) => ['amarilla', 'roja'].filter((x) => j[x])
+    .map((x) => `<span class="cuenta-tarjetas" aria-label="${plural(j[x], x, x + 's')}">${icoTarjeta(x)}${j[x]}</span>`).join('');
   filasJug.sort((a, b) => b.goles - a.goles || a.nombre.localeCompare(b.nombre, 'es'));
 
   const partidos = (D.partidos || [])

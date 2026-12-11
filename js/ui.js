@@ -163,7 +163,7 @@ export function lineaPartido(p, fecha, eqs) {
     const gana = r && r.ganador === p[`${l}_id`];
     const n = nombreLado(p, l, eqs);
     const nombre = `<span class="nombre ${gana ? 'gana' : ''} ${eq ? '' : 'origen'} ${claseLargo(n)}">${esc(n)}</span>`;
-    const esc_ = escudo(eq, 20);
+    const esc_ = escudo(eq, 22);
     return `<span class="p-lado ${l}">${l === 'local' ? nombre + esc_ : esc_ + nombre}</span>`;
   };
   return `<span class="linea">

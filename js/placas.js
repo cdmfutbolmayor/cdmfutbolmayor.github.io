@@ -1,11 +1,11 @@
 // Placas para WhatsApp (1080×1350 PNG), dibujadas en canvas en el mismo celular.
 import {
   cfg, calcularTabla, calcularGoleadores, fechasOrdenadas, ganadorPartido, armarCruces, hayPlayoff, NOMBRE_RONDA,
-  nombreCruce, esReprogramado, tieneResultado,
+  nombreCruce, esReprogramado, tieneResultado, COLUMNAS_TABLA, valorColumna, incidenciasPartido,
 } from './calculos.js';
 import { itemsDeFecha } from './fixture.js';
 import { fechaCorta, fechaLarga, fechaLargaMin, hora, inicial, textoSobre, toISO } from './util.js';
-import { golesPorLado, hayPenales, mapaEquipos, nombreLado } from './ui.js';
+import { golesPorLado, hayPenales, mapaEquipos, nombreLado, textoFinAnticipado } from './ui.js';
 
 const W = 1080;
 const H = 1350;
@@ -76,6 +76,73 @@ function texto(ctx, t, x, y, { maxW = 9999, tam = 30, peso = 600, fam = TXT, col
   ctx.textBaseline = 'middle';
   ctx.fillText(out, x, y);
   return s;
+}
+
+/**
+ * Parte el texto en renglones (hasta `max`) para que entre en maxW, sin cortarlo con "…": si no entra ni en
+ * `max` renglones, achica la letra hasta `min`. Devuelve { lineas, tam }.
+ */
+function partirLineas(ctx, t, maxW, { tam = 30, peso = 600, fam = TXT, max = 2, min = 18 } = {}) {
+  const palabras = String(t ?? '').trim().split(/\s+/).filter(Boolean);
+  for (let s = tam; s >= min; s--) {
+    fuente(ctx, peso, s, fam);
+    const lineas = [];
+    let actual = '';
+    let entra = true;
+    for (const p of palabras) {
+      const prueba = actual ? `${actual} ${p}` : p;
+      if (ctx.measureText(prueba).width <= maxW) { actual = prueba; continue; }
+      if (ctx.measureText(p).width > maxW) { entra = false; break; } // una palabra sola no entra: más chica
+      if (actual) lineas.push(actual);
+      actual = p;
+    }
+    if (actual) lineas.push(actual);
+    if (entra && lineas.length <= max) return { lineas, tam: s };
+  }
+  // Último recurso (no debería pasar con nombres de hasta 40 letras): en un renglón con la letra mínima
+  return { lineas: [palabras.join(' ')], tam: min };
+}
+
+/** Escribe renglones ya partidos, centrados en (x, cy) como bloque. Devuelve el alto. */
+function escribirLineas(ctx, { lineas, tam }, x, cy, { peso = 600, fam = TXT, color = '#1a1a1a', align = 'center', interlinea = 1.2 } = {}) {
+  const paso = tam * interlinea;
+  const y0 = cy - ((lineas.length - 1) * paso) / 2;
+  fuente(ctx, peso, tam, fam);
+  ctx.fillStyle = color;
+  ctx.textAlign = align;
+  ctx.textBaseline = 'middle';
+  lineas.forEach((l, i) => ctx.fillText(l, x, y0 + i * paso));
+  return lineas.length * paso;
+}
+
+/** Pelotita (gol) de diámetro d, centrada en (cx, cy). */
+function dibujarPelota(ctx, cx, cy, d) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, d / 2, 0, Math.PI * 2);
+  ctx.fillStyle = '#fff';
+  ctx.fill();
+  ctx.lineWidth = Math.max(2, d * 0.09);
+  ctx.strokeStyle = '#1a1a1a';
+  ctx.stroke();
+  ctx.beginPath();
+  const r = d * 0.2;
+  for (let i = 0; i < 5; i++) {
+    const a = -Math.PI / 2 + (i * 2 * Math.PI) / 5;
+    const px = cx + r * Math.cos(a);
+    const py = cy + r * Math.sin(a);
+    if (i) ctx.lineTo(px, py); else ctx.moveTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fillStyle = '#1a1a1a';
+  ctx.fill();
+  ctx.restore();
+}
+
+/** Tarjeta roja chica, centrada en (cx, cy). */
+function dibujarRoja(ctx, cx, cy, alto) {
+  const ancho = alto * 0.7;
+  rect(ctx, cx - ancho / 2, cy - alto / 2, ancho, alto, 3, '#d32f2f');
 }
 
 function dibujarEscudo(ctx, eq, cx, cy, d) {
@@ -155,26 +222,58 @@ function nombreFecha(D, f) {
 
 // ── Filas comunes ──────────────────────────────────────────
 
-function filaResultado(ctx, D, p, y, h, eqs) {
-  rect(ctx, 64, y, W - 128, h, 16, '#fff');
+// Fila de resultado: escudos grandes con el nombre abajo (hasta 2 renglones), el marcador en el medio y,
+// debajo de cada equipo, los goleadores (pelotita + apellido, ×N) y los expulsados (tarjeta roja; la doble
+// amarilla también). Sin amarillas. Primero se mide (para saber el alto) y después se dibuja.
+const RES = { padArriba: 26, escudo: 120, gapNombre: 14, tamNom: 32, gapInc: 14, inc: 40, tamInc: 28, fin: 44, padAbajo: 26, sep: 280, nomW: 380 };
+
+function medirResultado(ctx, D, p, eqs) {
   const r = ganadorPartido(p);
+  const nombre = (l) => partirLineas(ctx, nombreLado(p, l, eqs), RES.nomW, { tam: RES.tamNom, peso: r && r.ganador === p[`${l}_id`] ? 700 : 500 });
+  const visible = p.estado === 'en_juego' || p.estado === 'finalizado';
+  const inc = visible ? incidenciasPartido(D, p) : null;
+  const items = (l) => (inc ? [
+    ...inc[l].goles.map((x) => ({ tipo: 'gol', texto: `${x.corto}${x.enContra ? ' (e/c)' : ''}${x.n > 1 ? ` ×${x.n}` : ''}` })),
+    ...inc[l].expulsados.map((x) => ({ tipo: 'roja', texto: x.corto })),
+  ] : []);
+  const m = { r, nom: { local: nombre('local'), visitante: nombre('visitante') }, inc: { local: items('local'), visitante: items('visitante') } };
+  m.fin = textoFinAnticipado(p, eqs);
+  const altoNom = Math.max(m.nom.local.lineas.length * m.nom.local.tam, m.nom.visitante.lineas.length * m.nom.visitante.tam) * 1.2;
+  const nInc = Math.max(m.inc.local.length, m.inc.visitante.length);
+  m.alto = RES.padArriba + RES.escudo + RES.gapNombre + altoNom + (nInc ? RES.gapInc + nInc * RES.inc : 0) + (m.fin ? RES.fin : 0) + RES.padAbajo;
+  m.altoNom = altoNom;
+  return m;
+}
+
+function dibujarResultado(ctx, p, m, y, h, eqs) {
+  rect(ctx, 64, y, W - 128, h, 16, '#fff');
   const jugado = tieneResultado(p) && p.estado !== 'programado';
-  const cy = y + h / 2;
+  const extra = (h - m.alto) / 2; // el sobrante, repartido arriba y abajo
+  const cy = y + extra + RES.padArriba + RES.escudo / 2;
+  const cx = W / 2;
   const pen = hayPenales(p);
   const cajaW = pen ? 210 : 150;
-  const cx = W / 2;
   rect(ctx, cx - cajaW / 2, cy - 36, cajaW, 72, 10, p.estado === 'en_juego' ? '#c62828' : AZUL);
   const marcador = jugado
     ? `${p.goles_local}${pen ? ` (${p.penales_local})` : ''} - ${p.goles_visitante}${pen ? ` (${p.penales_visitante})` : ''}`
     : hora(p.hora);
   texto(ctx, marcador, cx, cy + 2, { tam: 52, peso: 700, fam: TIT, color: '#fff', align: 'center', maxW: cajaW - 16 });
-  const eL = eqs.get(p.local_id);
-  const eV = eqs.get(p.visitante_id);
-  const ancho = cx - cajaW / 2 - 64 - 40 - 60;
-  dibujarEscudo(ctx, eL, cx - cajaW / 2 - 44, cy, 48);
-  dibujarEscudo(ctx, eV, cx + cajaW / 2 + 44, cy, 48);
-  texto(ctx, nombreLado(p, 'local', eqs), cx - cajaW / 2 - 80, cy, { tam: 34, peso: r && r.ganador === p.local_id ? 700 : 500, align: 'right', maxW: ancho });
-  texto(ctx, nombreLado(p, 'visitante', eqs), cx + cajaW / 2 + 80, cy, { tam: 34, peso: r && r.ganador === p.visitante_id ? 700 : 500, maxW: ancho });
+  const yNom = cy + RES.escudo / 2 + RES.gapNombre + m.altoNom / 2;
+  const yInc = cy + RES.escudo / 2 + RES.gapNombre + m.altoNom + RES.gapInc + RES.inc / 2;
+  for (const [l, x] of [['local', cx - RES.sep], ['visitante', cx + RES.sep]]) {
+    dibujarEscudo(ctx, eqs.get(p[`${l}_id`]), x, cy, RES.escudo);
+    escribirLineas(ctx, m.nom[l], x, yNom, { peso: m.r && m.r.ganador === p[`${l}_id`] ? 700 : 500 });
+    m.inc[l].forEach((it, i) => {
+      const yy = yInc + i * RES.inc;
+      const { lineas, tam } = partirLineas(ctx, it.texto, RES.nomW - 40, { tam: RES.tamInc, peso: 500, max: 1 });
+      fuente(ctx, 500, tam);
+      const ancho = ctx.measureText(lineas[0]).width;
+      const x0 = x - (ancho + 34) / 2; // ícono (24) + espacio (10) + texto, centrado bajo el equipo
+      if (it.tipo === 'gol') dibujarPelota(ctx, x0 + 12, yy, 24); else dibujarRoja(ctx, x0 + 12, yy, 26);
+      escribirLineas(ctx, { lineas, tam }, x0 + 34, yy, { peso: 500, align: 'left', color: '#1a1a1a' });
+    });
+  }
+  if (m.fin) texto(ctx, m.fin, cx, y + extra + m.alto - RES.padAbajo - RES.fin / 2, { tam: 26, peso: 600, color: '#8a4b00', align: 'center', maxW: W - 200 });
 }
 
 // ── Tipos de placa ─────────────────────────────────────────
@@ -221,48 +320,84 @@ export async function placaPartido(D, partidoId) {
   return cv;
 }
 
-/** 2. Resultados de la fecha */
+/** 2. Resultados de la fecha. Si no entra, la placa se hace más alta (como la del fixture) en vez de achicar la letra. */
 export async function placaFecha(D, fechaId) {
   const f = D.fechas.find((x) => x.id === fechaId);
   const eqs = mapaEquipos(D);
   const ps = itemsDeFecha(D, f).filter((x) => x.tipo === 'partido');
-  const { cv, ctx } = await base(D, `Resultados · ${nombreFecha(D, f)}`, textoProxima(D, f));
-  const disp = 1230 - 290;
-  const h = Math.min(130, (disp - (ps.length - 1) * 18) / Math.max(ps.length, 1));
-  ps.forEach((p, i) => filaResultado(ctx, D, p, 290 + i * (h + 18), h, eqs));
+  const GAP = 18;
+  const top = 290;
+  // Medir con un canvas de prueba (las fuentes tienen que estar listas para medir bien)
+  await prepararFuentes();
+  const ctxM = document.createElement('canvas').getContext('2d');
+  const medidas = ps.map((p) => medirResultado(ctxM, D, p, eqs));
+  const total = medidas.reduce((acc, m) => acc + m.alto, 0) + Math.max(ps.length - 1, 0) * GAP;
+  const disp = 1230 - top;
+  // Si sobra lugar, las filas crecen un poco (hasta 80 px cada una) para no dejar la placa vacía
+  const sobra = ps.length ? Math.max(0, Math.min(80, (disp - total) / ps.length)) : 0;
+  const alto = Math.max(H, top + total + sobra * ps.length + 120);
+  const { cv, ctx } = await base(D, `Resultados · ${nombreFecha(D, f)}`, textoProxima(D, f), alto);
+  let y = top;
+  ps.forEach((p, i) => {
+    const h = medidas[i].alto + sobra;
+    dibujarResultado(ctx, p, medidas[i], y, h, eqs);
+    y += h + GAP;
+  });
   if (!ps.length) texto(ctx, 'Esta fecha no tiene partidos.', W / 2, 500, { tam: 36, color: '#fff', align: 'center' });
   return cv;
 }
 
-/** 3. Tabla de posiciones */
+/** 3. Tabla de posiciones: las mismas columnas, en el mismo orden, que la tabla de la web (COLUMNAS_TABLA). */
 export async function placaTabla(D) {
   const t = calcularTabla(D);
-  const { cv, ctx } = await base(D, 'Tabla de posiciones');
-  const filas = t.length;
+  await prepararFuentes();
+  const ctxM = document.createElement('canvas').getContext('2d');
+  // Columnas desde la derecha: Pts más ancha
+  const DER = W - 64 - 16;
+  const anchoCol = (k) => (k === 'pts' ? 78 : 58);
+  const cols = [];
+  let x = DER;
+  for (const col of [...COLUMNAS_TABLA].reverse()) {
+    const w = anchoCol(col.k);
+    cols.unshift({ ...col, cx: x - w / 2 });
+    x -= w;
+  }
+  const NOM_X = 214;
+  const nomW = x - 12 - NOM_X;
+  const marca = (f) => (f.descalificado ? 'Descalificado' : f.aDefinirPorSorteo ? 'A definir por sorteo' : '');
+  const filas = t.map((f) => {
+    const nom = partirLineas(ctxM, f.nombre, nomW, { tam: 32, peso: 600 });
+    const altoTxt = nom.lineas.length * nom.tam * 1.2 + (marca(f) ? 28 : 0);
+    return { f, nom, h: Math.max(84, altoTxt + 30) };
+  });
   const top = 290;
-  const h = Math.min(96, (1230 - top - 70) / Math.max(filas, 1));
-  // Cabecera
-  const cols = { pj: 590, gf: 676, gc: 762, dg: 852, pts: 956 };
-  texto(ctx, 'PJ', cols.pj, top + 26, { tam: 26, peso: 700, color: CLARO, align: 'center' });
-  texto(ctx, 'GF', cols.gf, top + 26, { tam: 26, peso: 700, color: CLARO, align: 'center' });
-  texto(ctx, 'GC', cols.gc, top + 26, { tam: 26, peso: 700, color: CLARO, align: 'center' });
-  texto(ctx, 'DG', cols.dg, top + 26, { tam: 26, peso: 700, color: CLARO, align: 'center' });
-  texto(ctx, 'PTS', cols.pts, top + 26, { tam: 26, peso: 700, color: CLARO, align: 'center' });
-  t.forEach((f, i) => {
-    const y = top + 60 + i * h;
-    rect(ctx, 64, y, W - 128, h - 10, 12, '#fff');
-    const cy = y + (h - 10) / 2;
+  const CAB = 56;
+  const GAP = 10;
+  const total = filas.reduce((a, r) => a + r.h + GAP, 0);
+  const alto = Math.max(H, top + CAB + total + 110);
+  const { cv, ctx } = await base(D, 'Tabla de posiciones', undefined, alto);
+  // Cabecera: las columnas de la web, con su texto
+  for (const col of cols) texto(ctx, col.t, col.cx, top + 26, { tam: 26, peso: 700, color: CLARO, align: 'center' });
+  let y = top + CAB;
+  for (const { f, nom, h } of filas) {
+    rect(ctx, 64, y, W - 128, h, 12, f.descalificado ? '#eef0f4' : '#fff');
+    const cy = y + h / 2;
     const zc = f.zona === 'final' || f.zona === 'campeon' ? AZUL : f.zona === 'playoff' ? '#2f6fc2' : null;
     if (zc) rect(ctx, 84, cy - 24, 48, 48, 8, zc);
     texto(ctx, String(f.pos), 108, cy + 1, { tam: 30, peso: 700, color: zc ? '#fff' : '#4f5b6b', align: 'center' });
-    dibujarEscudo(ctx, f, 180, cy, Math.min(52, h - 30));
-    texto(ctx, f.nombre, 222, cy, { tam: 34, peso: 600, maxW: 320 });
-    texto(ctx, String(f.pj), cols.pj, cy, { tam: 34, peso: 500, align: 'center' });
-    texto(ctx, String(f.gf), cols.gf, cy, { tam: 34, peso: 500, align: 'center' });
-    texto(ctx, String(f.gc), cols.gc, cy, { tam: 34, peso: 500, align: 'center' });
-    texto(ctx, `${f.dg > 0 ? '+' : ''}${f.dg}`, cols.dg, cy, { tam: 34, peso: 500, color: '#4f5b6b', align: 'center' });
-    texto(ctx, String(f.pts), cols.pts, cy, { tam: 44, peso: 700, fam: TIT, color: AZUL, align: 'center' });
-  });
+    dibujarEscudo(ctx, f, 170, cy, 50);
+    const mk = marca(f);
+    const altoNom = nom.lineas.length * nom.tam * 1.2;
+    const yNom = mk ? cy - 14 : cy;
+    escribirLineas(ctx, nom, NOM_X, yNom, { peso: 600, align: 'left' });
+    if (mk) texto(ctx, mk, NOM_X, yNom + altoNom / 2 + 14, { tam: 22, peso: 600, color: f.descalificado ? '#b71c1c' : '#8a4b00', maxW: nomW });
+    for (const col of cols) {
+      const v = valorColumna(f, col.k);
+      if (col.k === 'pts') texto(ctx, v, col.cx, cy, { tam: 44, peso: 700, fam: TIT, color: AZUL, align: 'center' });
+      else texto(ctx, v, col.cx, cy, { tam: 32, peso: 500, color: col.k === 'dg' ? '#4f5b6b' : '#1a1a1a', align: 'center', maxW: anchoCol(col.k) - 6 });
+    }
+    y += h + GAP;
+  }
   return cv;
 }
 
@@ -289,6 +424,35 @@ export async function placaGoleadores(D) {
 }
 
 /** 5. Próxima fecha: partidos con día y hora, actividades y reprogramados */
+/** Un partido de la próxima fecha: hora a la izquierda; escudos grandes con el nombre abajo y "vs" en el medio. */
+function filaProxima(ctx, it, f, y, h, eqs) {
+  rect(ctx, 64, y, W - 128, h, 16, '#fff');
+  const reprog = esReprogramado(it, f);
+  const etiqueta = reprog ? `Reprogramado · ${fechaLargaMin(it.dia)} a las ${hora(it.hora)}`
+    : it.ronda !== 'todos' ? nombreCruce(it.ronda, it.llave) : '';
+  const tamNom = h >= 180 ? 32 : 28;
+  const altoEti = etiqueta ? 34 : 0;
+  // Escudo: lo más grande que entra (con el nombre y la etiqueta abajo), entre 44 y 130
+  const d = Math.max(44, Math.min(130, h - 28 - tamNom - 14 - altoEti));
+  const alto = d + 14 + tamNom + altoEti;
+  const cy = y + (h - alto) / 2 + d / 2;
+  const yNom = cy + d / 2 + 14 + tamNom / 2;
+  // Hora
+  rect(ctx, 84, y + h / 2 - 30, 112, 60, 10, reprog ? '#fff4e0' : AZUL);
+  texto(ctx, hora(it.hora), 140, y + h / 2 + 2, { tam: 42, peso: 700, fam: TIT, color: reprog ? '#8a4b00' : '#fff', align: 'center' });
+  // Equipos (zona de 216 a 996, centro en 606)
+  const centro = 606;
+  const sep = 200;
+  dibujarEscudo(ctx, eqs.get(it.local_id), centro - sep, cy, d);
+  dibujarEscudo(ctx, eqs.get(it.visitante_id), centro + sep, cy, d);
+  texto(ctx, 'vs', centro, cy, { tam: 40, peso: 700, fam: TIT, color: '#8a94a6', align: 'center' });
+  texto(ctx, nombreLado(it, 'local', eqs), centro - sep, yNom, { tam: tamNom, peso: 600, align: 'center', maxW: 370 });
+  texto(ctx, nombreLado(it, 'visitante', eqs), centro + sep, yNom, { tam: tamNom, peso: 600, align: 'center', maxW: 370 });
+  if (etiqueta) {
+    texto(ctx, etiqueta, centro, yNom + tamNom / 2 + 22, { tam: 24, peso: 600, color: reprog ? '#8a4b00' : '#2f6fc2', align: 'center', maxW: 760 });
+  }
+}
+
 export async function placaProxima(D, fechaId) {
   const f = fechaId ? D.fechas.find((x) => x.id === fechaId) : proximaFecha(D);
   const eqs = mapaEquipos(D);
@@ -299,28 +463,26 @@ export async function placaProxima(D, fechaId) {
   }
   const items = itemsDeFecha(D, f);
   const { cv, ctx } = await base(D, `${nombreFecha(D, f)} · ${fechaLarga(f.dia_previsto)}`, textoProxima(D, f));
+  // Los partidos usan todo el alto disponible para que los escudos se vean grandes al compartir por WhatsApp.
   const top = 290;
-  const h = Math.min(130, (1230 - top - (items.length - 1) * 16) / Math.max(items.length, 1));
-  items.forEach((it, i) => {
-    const y = top + i * (h + 16);
+  const GAP = 16;
+  const nAct = items.filter((it) => it.tipo === 'actividad').length;
+  const nPar = items.length - nAct;
+  const libre = 1230 - top - (items.length - 1) * GAP;
+  const hAct = Math.min(110, libre / Math.max(items.length, 1));
+  const hPar = nPar ? Math.min(290, (libre - nAct * hAct) / nPar) : 0;
+  let y = top;
+  for (const it of items) {
     if (it.tipo === 'actividad') {
-      rect(ctx, 64, y, W - 128, h, 16, '#fffbea');
-      texto(ctx, hora(it.hora), 140, y + h / 2, { tam: 40, peso: 700, fam: TIT, color: '#3d3300', align: 'center' });
-      texto(ctx, it.titulo, 230, y + h / 2, { tam: 34, peso: 600, color: '#3d3300', maxW: 760 });
-      return;
+      rect(ctx, 64, y, W - 128, hAct, 16, '#fffbea');
+      texto(ctx, hora(it.hora), 140, y + hAct / 2, { tam: 40, peso: 700, fam: TIT, color: '#3d3300', align: 'center' });
+      texto(ctx, it.titulo, 230, y + hAct / 2, { tam: 34, peso: 600, color: '#3d3300', maxW: 760 });
+      y += hAct + GAP;
+      continue;
     }
-    rect(ctx, 64, y, W - 128, h, 16, '#fff');
-    const reprog = esReprogramado(it, f);
-    const cy = reprog ? y + h / 2 - 12 : y + h / 2;
-    rect(ctx, 84, cy - 30, 112, 60, 10, reprog ? '#fff4e0' : AZUL);
-    texto(ctx, hora(it.hora), 140, cy + 2, { tam: 42, peso: 700, fam: TIT, color: reprog ? '#8a4b00' : '#fff', align: 'center' });
-    dibujarEscudo(ctx, eqs.get(it.local_id), 248, cy, 44);
-    const n = `${nombreLado(it, 'local', eqs)}  vs  ${nombreLado(it, 'visitante', eqs)}`;
-    texto(ctx, n, 284, cy, { tam: 34, peso: 600, maxW: 600 });
-    dibujarEscudo(ctx, eqs.get(it.visitante_id), W - 108, cy, 44);
-    if (reprog) texto(ctx, `Reprogramado · ${fechaLargaMin(it.dia)} a las ${hora(it.hora)}`, 284, cy + 40, { tam: 24, peso: 600, color: '#8a4b00', maxW: 640 });
-    if (it.ronda !== 'todos' && !reprog) texto(ctx, nombreCruce(it.ronda, it.llave), 284, cy + 36, { tam: 22, peso: 600, color: '#2f6fc2', maxW: 600 });
-  });
+    filaProxima(ctx, it, f, y, hPar, eqs);
+    y += hPar + GAP;
+  }
   return cv;
 }
 

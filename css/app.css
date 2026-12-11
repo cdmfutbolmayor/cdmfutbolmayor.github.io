@@ -113,7 +113,9 @@ img.escudo { border: 1px solid var(--borde); }
 .p-estado.susp { color: var(--sec); }
 .p-lado { flex: 1; display: flex; align-items: center; gap: 6px; min-width: 0; }
 .p-lado.local { justify-content: flex-end; text-align: right; }
-.p-lado .nombre { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+/* Los nombres no se cortan: pasan a un segundo renglón */
+.p-lado .nombre { min-width: 0; white-space: normal; overflow-wrap: anywhere; line-height: 1.2; font-weight: 500; }
+.p-lado .escudo { flex: 0 0 auto; }
 .p-lado .nombre.gana { font-weight: 700; }
 .p-lado .nombre.origen { color: var(--sec); font-style: italic; }
 .p-marcador { display: flex; gap: 3px; flex: 0 0 auto; align-items: center; }
@@ -144,12 +146,11 @@ img.escudo { border: 1px solid var(--borde); }
   align-items: center; padding: 9px 10px; border-top: 1px solid var(--borde);
 }
 @media (max-width: 380px) { .tabla-pos .t-fila { font-size: 13px; padding-left: 6px; padding-right: 6px; } }
-.tabla-pos .t-fila.cab { background: var(--azul-suave); font-size: 11px; font-weight: 700; color: var(--sec2); border-top: 0; padding: 8px 10px; }
+.tabla-pos .t-fila.cab { background: var(--azul-suave); font-size: 11px; font-weight: 700; color: var(--sec2); border-top: 0; padding-top: 8px; padding-bottom: 8px; }
 .tabla-pos .num { text-align: center; font-variant-numeric: tabular-nums; }
 .tabla-pos .dg { color: var(--sec); }
 .tabla-pos .pts { font-weight: 700; }
 .tabla-pos .eq { display: flex; align-items: center; gap: 6px; font-weight: 600; min-width: 0; }
-.tabla-pos .eq span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pos { width: 22px; height: 22px; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; color: var(--sec); }
 .pos.final, .pos.campeon { background: var(--azul); color: #fff; }
 .pos.playoff { background: var(--azul-claro); color: #fff; }
@@ -448,7 +449,7 @@ img.escudo { border: 1px solid var(--borde); }
 .t-fila .eq .marca-tabla { display: block; white-space: normal !important; overflow: visible !important; text-overflow: clip !important; font-size: 11px; font-weight: 600; color: var(--reprog); line-height: 1.2; }
 .t-fila .eq .marca-tabla.desc { color: #b71c1c; }
 .t-fila .eq .nombre-tabla { display: flex; flex-direction: column; min-width: 0; }
-.t-fila .eq .nombre-tabla > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t-fila .eq .nombre-tabla > span:first-child { white-space: normal; overflow-wrap: anywhere; line-height: 1.2; }
 .t-fila.descalificado { opacity: .7; }
 .sancion { border-top: 1px solid var(--borde); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
 .sancion:first-of-type { border-top: 0; }
@@ -470,3 +471,55 @@ img.escudo { border: 1px solid var(--borde); }
 .marca-jugador { min-width: 36px; min-height: 36px; border-radius: 50%; border: 2px solid var(--borde); background: #fff; color: var(--sec); font: 800 13px/1 Inter, system-ui, sans-serif; cursor: pointer; }
 .marca-jugador[aria-pressed="true"].primera { background: #c62828; border-color: #c62828; color: #fff; }
 .marca-jugador[aria-pressed="true"].veterano { background: #e09b00; border-color: #e09b00; color: #1a1a1a; }
+
+/* ── Lista de partidos: goles y expulsados debajo de cada equipo; toda la fila abre el detalle ── */
+.p-inc { display: flex; gap: 64px; margin-top: 5px; padding-left: 56px; font-size: 11px; color: var(--sec); }
+.p-inc > span { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: center; }
+.p-inc .l { justify-content: flex-end; text-align: right; }
+.p-inc .inc { display: inline-flex; align-items: center; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.ico-pelota { flex: 0 0 auto; color: var(--texto); }
+.partido-link { display: block; color: inherit; text-decoration: none; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.partido-link:hover, .partido-link:active { background: #f7f9fc; }
+.partido-link:focus-visible { outline: 3px solid var(--azul-claro); outline-offset: -3px; }
+.ver-detalle { display: block; text-align: right; font-size: 11px; font-weight: 600; color: var(--azul-claro); margin-top: 4px; }
+
+/* ── Detalle del partido ── */
+.detalle-partido { background: var(--azul); color: #fff; border-radius: var(--radio); padding: 16px 12px; display: flex; flex-direction: column; gap: 14px; }
+.dp-cab { display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center; }
+.dp-titulo { font-family: var(--titulos); font-weight: 700; font-size: 20px; text-transform: uppercase; line-height: 1.1; }
+.dp-sub { font-size: 13px; color: var(--sobre-azul); }
+.dp-estado { font-weight: 700; color: #fff; }
+.dp-estado.vivo { color: #ff8a80; }
+.dp-marcador { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: start; gap: 8px; }
+.dp-eq { display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; min-width: 0; }
+.dp-eq .escudo { border: 3px solid #fff; }
+.dp-nombre { font-weight: 600; font-size: 15px; line-height: 1.2; overflow-wrap: anywhere; }
+.dp-nombre.gana { font-weight: 800; }
+.dp-goles { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 0 8px; padding-top: 8px; max-width: 130px; }
+.dp-num { font-family: var(--titulos); font-weight: 700; font-size: 52px; line-height: 1; font-variant-numeric: tabular-nums; }
+.dp-guion { font-family: var(--titulos); font-size: 36px; color: var(--sobre-azul); }
+.dp-pen { flex-basis: 100%; text-align: center; font-size: 12px; color: var(--sobre-azul); margin-top: 4px; }
+.dp-fin { align-self: center; font-size: 13px; font-weight: 600; background: rgba(255,255,255,.14); border-radius: 6px; padding: 4px 10px; text-align: center; }
+.dp-stat { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; padding: 10px 12px; border-top: 1px solid var(--borde); }
+.dp-stat .v { font-family: var(--titulos); font-weight: 700; font-size: 22px; text-align: center; color: var(--azul); font-variant-numeric: tabular-nums; }
+.dp-stat .c { font-size: 13px; color: var(--sec); text-align: center; min-width: 90px; }
+.dp-equipo { gap: 10px; }
+.dp-equipo-cab { display: flex; align-items: center; gap: 8px; font-weight: 700; overflow-wrap: anywhere; }
+.dp-grupo { display: flex; flex-direction: column; gap: 4px; }
+.dp-grupo-tit { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--sec); }
+.dp-item { display: flex; align-items: center; gap: 8px; font-size: 14px; overflow-wrap: anywhere; }
+.dp-item .ico-pelota { width: 14px; height: 14px; }
+
+/* Celular: el estado ("Final", la hora) pasa arriba del renglón, así los nombres tienen más lugar
+   (sigue local a la derecha, marcador al centro, visitante a la izquierda). */
+@media (max-width: 480px) {
+  .partido .linea { flex-wrap: wrap; row-gap: 2px; }
+  .partido .linea .p-estado { flex: 0 0 100%; width: auto; font-size: 11px; }
+  .partido .p-lado .nombre { font-size: 14px; }
+  .partido .p-lado .nombre.largo { font-size: 13px; }
+  .partido .p-lado .nombre.muy-largo { font-size: 12px; }
+  .tabla-pos .nombre-tabla .largo { font-size: 12.5px; }
+  .tabla-pos .nombre-tabla .muy-largo { font-size: 12px; }
+  .partido .p-inc, .partido .p-goles, .partido .p-tarjetas { padding-left: 0; gap: 60px; }
+  .partido .etiqueta { margin-left: 0; }
+}

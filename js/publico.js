@@ -5,7 +5,7 @@ import { MODO } from './db.js';
 import {
   cfg, calcularTabla, calcularGoleadores, calcularValla, leyendaZonas, textoDesempate, fechasOrdenadas, fechaEnCurso,
   esReprogramado, armarCruces, hayPlayoff, primeraFaseTerminada, podio, ganadorPartido, NOMBRE_RONDA,
-  nombreCruce, tieneResultado, cuerpoTecnicoDe,
+  nombreCruce, tieneResultado, cuerpoTecnicoDe, COLUMNAS_TABLA, valorColumna, incidenciasPartido,
 } from './calculos.js';
 import { itemsDeFecha } from './fixture.js';
 import { esc, plural, fechaLarga, hora } from './util.js';
@@ -13,6 +13,7 @@ import { protegerSalida } from './salida.js';
 import {
   escudo, mapaEquipos, nombreLado, hayPenales, partidoVisible, icoTarjeta,
   filaPartido, filaActividad, selectorFecha, libresHTML, insigniasJugador, leyendaInsignias,
+  textoFinAnticipado, icoPelota, textoCuenta, etiquetaCruce, claseLargo,
 } from './ui.js';
 
 const PESTANAS = [
@@ -28,6 +29,7 @@ const estado = {
   pestana: 'partidos',
   fechaId: null,      // null = la fecha en curso
   equipoId: null,
+  partidoId: null,   // detalle de un partido (#partidos/<id>)
   D: null,
   desdeCache: false,
 };
@@ -40,6 +42,7 @@ function leerHash() {
   const [p, extra] = location.hash.replace('#', '').split('/');
   estado.pestana = PESTANAS.some(([k]) => k === p) ? p : 'partidos';
   estado.equipoId = estado.pestana === 'equipos' && extra ? extra : null;
+  estado.partidoId = estado.pestana === 'partidos' && extra ? extra : null;
 }
 
 function ir(pestana, extra) {
@@ -78,6 +81,10 @@ function render() {
 // ── Partidos ───────────────────────────────────────────────
 
 function vistaPartidos(D) {
+  if (estado.partidoId) {
+    const p = (D.partidos || []).find((x) => x.id === estado.partidoId);
+    if (p && partidoVisible(p)) return detallePartido(D, p);
+  }
   const fechas = fechasOrdenadas(D);
   if (!fechas.length) return '<div class="tarjeta"><div class="vacio">Todavía no se armó el fixture. Muy pronto vas a ver acá los partidos.</div></div>';
   let f = fechas.find((x) => x.id === estado.fechaId);
@@ -94,6 +101,73 @@ function vistaPartidos(D) {
     <p class="pie">Los resultados se actualizan solos.</p>`;
 }
 
+// ── Detalle del partido ────────────────────────────────────
+
+function detallePartido(D, p) {
+  const eqs = mapaEquipos(D);
+  const f = (D.fechas || []).find((x) => x.id === p.fecha_id);
+  const delaFecha = f ? itemsDeFecha(D, f).filter((x) => x.tipo === 'partido') : [];
+  const nro = delaFecha.findIndex((x) => x.id === p.id) + 1;
+  const cruce = etiquetaCruce(p);
+  const nombreF = f ? (f.fase === 'playoff' ? (f.nombre || `Fecha ${f.numero}`) : `Fecha ${f.numero}`) : '';
+  const titulo = [nombreF, cruce && cruce !== nombreF ? cruce : (nro ? `Partido ${nro}` : '')].filter(Boolean).join(' · ');
+  const estadoTxt = p.estado === 'en_juego' ? 'En juego' : 'Final';
+  const r = ganadorPartido(p);
+  const inc = incidenciasPartido(D, p);
+  const fin = textoFinAnticipado(p, eqs);
+  const pen = hayPenales(p);
+
+  const equipo = (l) => {
+    const eq = eqs.get(p[`${l}_id`]);
+    const gana = r && r.ganador === p[`${l}_id`];
+    return `<div class="dp-eq">${escudo(eq, 64)}<span class="dp-nombre${gana ? ' gana' : ''}">${esc(nombreLado(p, l, eqs))}</span></div>`;
+  };
+  const stat = (concepto, [a, b]) => `<div class="dp-stat"><span class="v">${a}</span><span class="c">${concepto}</span><span class="v">${b}</span></div>`;
+  const lista = (titulo2, items, ico) => (items.length ? `
+      <div class="dp-grupo"><span class="dp-grupo-tit">${titulo2}</span>
+        ${items.map((x) => `<span class="dp-item">${ico}<span>${esc(x.nombre)}${esc(textoCuenta(x))}</span></span>`).join('')}
+      </div>` : '');
+  const porEquipo = (l) => {
+    const x = inc[l];
+    const sinId = x.sinIdentificar ? [{ nombre: 'Sin identificar', n: x.sinIdentificar }] : [];
+    const cont = lista('Goles', [...x.goles, ...sinId], icoPelota())
+      + lista('Amarillas', x.amarillas, icoTarjeta('amarilla'))
+      + lista('Dobles amarillas', x.dobles, icoTarjeta('doble_amarilla'))
+      + lista('Rojas', x.rojas, icoTarjeta('roja'));
+    return `<section class="tarjeta pad dp-equipo" aria-label="${esc(nombreLado(p, l, eqs))}">
+      <div class="dp-equipo-cab">${escudo(eqs.get(p[`${l}_id`]), 28)}<span>${esc(nombreLado(p, l, eqs))}</span></div>
+      ${cont || '<span class="ayuda">Sin goles ni tarjetas.</span>'}
+    </section>`;
+  };
+
+  return `
+    <button class="volver" data-volver-fecha>‹ Volver a la fecha</button>
+    <section class="detalle-partido" aria-label="Detalle del partido">
+      <div class="dp-cab">
+        <span class="dp-titulo">${esc(titulo)}</span>
+        <span class="dp-sub">${esc(fechaLarga(p.dia))} · ${esc(hora(p.hora))} · <span class="dp-estado ${p.estado === 'en_juego' ? 'vivo' : ''}">${estadoTxt}</span></span>
+      </div>
+      <div class="dp-marcador">
+        ${equipo('local')}
+        <div class="dp-goles">
+          <span class="dp-num">${p.goles_local ?? 0}</span><span class="dp-guion">-</span><span class="dp-num">${p.goles_visitante ?? 0}</span>
+          ${pen ? `<span class="dp-pen">Penales: ${p.penales_local} a ${p.penales_visitante}</span>` : ''}
+        </div>
+        ${equipo('visitante')}
+      </div>
+      ${fin ? `<span class="dp-fin">${esc(fin)}</span>` : ''}
+    </section>
+    <section class="tarjeta" aria-label="Estadísticas">
+      <div class="tarjeta-cab">Estadísticas</div>
+      ${stat('Goles', inc.stats.goles)}
+      ${stat('Amarillas', inc.stats.amarillas)}
+      ${stat('Rojas', inc.stats.rojas)}
+    </section>
+    ${porEquipo('local')}
+    ${porEquipo('visitante')}
+    <p class="pie">${p.estado === 'en_juego' ? 'Se actualiza solo mientras se juega.' : 'Los resultados se actualizan solos.'}</p>`;
+}
+
 // ── Tabla ──────────────────────────────────────────────────
 
 function vistaTabla(D) {
@@ -105,16 +179,13 @@ function vistaTabla(D) {
   const filas = t.map((f) => `
     <div class="t-fila${f.descalificado ? ' descalificado' : ''}">
       <span><span class="pos ${f.zona || ''}">${f.pos}</span></span>
-      <span class="eq">${escudo(f, 18)}<span class="nombre-tabla"><span>${esc(f.nombre)}</span>${marca(f)}</span></span>
-      <span class="num">${f.pj}</span><span class="num">${f.g}</span><span class="num">${f.e}</span><span class="num">${f.p}</span>
-      <span class="num">${f.gf}</span><span class="num">${f.gc}</span>
-      <span class="num dg">${f.dg > 0 ? '+' : ''}${f.dg}</span>
-      <span class="num pts">${f.pts}</span>
+      <span class="eq">${escudo(f, 18)}<span class="nombre-tabla"><span class="${claseLargo(f.nombre)}">${esc(f.nombre)}</span>${marca(f)}</span></span>
+      ${COLUMNAS_TABLA.map((col) => `<span class="num ${col.k}">${esc(valorColumna(f, col.k))}</span>`).join('')}
     </div>`).join('');
   const leyenda = leyendaZonas(c).map((z) => `<span class="item"><span class="cuadro ${z.zona}"></span>${esc(z.texto)}</span>`).join('');
   return `
     <section class="tarjeta tabla-pos" aria-label="Tabla de posiciones">
-      <div class="t-fila cab"><span>#</span><span>Equipo</span><span class="num">PJ</span><span class="num">G</span><span class="num">E</span><span class="num">P</span><span class="num" title="Goles a favor">GF</span><span class="num" title="Goles en contra">GC</span><span class="num">DG</span><span class="num">Pts</span></div>
+      <div class="t-fila cab"><span>#</span><span>Equipo</span>${COLUMNAS_TABLA.map((col) => `<span class="num" title="${esc(col.titulo)}">${esc(col.t)}</span>`).join('')}</div>
       ${filas}
     </section>
     <div class="leyenda">${leyenda}<span style="color:var(--sec)">${esc(textoDesempate(c))}</span></div>`;
@@ -380,7 +451,7 @@ function vistaPlayoff(D) {
 document.addEventListener('click', (e) => {
   const t = e.target.closest('[data-tab]');
   if (t) {
-    if (t.dataset.tab === estado.pestana && !estado.equipoId) return;
+    if (t.dataset.tab === estado.pestana && !estado.equipoId && !estado.partidoId) return;
     ir(t.dataset.tab);
     return;
   }
@@ -391,6 +462,16 @@ document.addEventListener('click', (e) => {
     if (x) { estado.fechaId = x.id; render(); }
     return;
   }
+  const pa = e.target.closest('[data-partido]');
+  if (pa) {
+    e.preventDefault();
+    const partido = (estado.D?.partidos || []).find((x) => x.id === pa.dataset.partido);
+    if (partido) estado.fechaId = partido.fecha_id; // al volver, la misma fecha
+    ir('partidos', pa.dataset.partido);
+    scrollTo(0, 0);
+    return;
+  }
+  if (e.target.closest('[data-volver-fecha]')) { ir('partidos'); scrollTo(0, 0); return; }
   const eq = e.target.closest('[data-equipo]');
   if (eq) { ir('equipos', eq.dataset.equipo); scrollTo(0, 0); return; }
   if (e.target.closest('[data-volver]')) { ir('equipos'); }
@@ -404,6 +485,7 @@ leerHash();
 pintarPestanas();
 protegerSalida(() => {
   if (estado.equipoId) { ir('equipos'); return true; }
+  if (estado.partidoId) { ir('partidos'); scrollTo(0, 0); return true; }
   if (estado.pestana !== 'partidos') { ir('partidos'); scrollTo(0, 0); return true; }
   return false;
 });

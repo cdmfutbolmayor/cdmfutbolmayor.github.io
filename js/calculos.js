@@ -759,3 +759,99 @@ export function suspendidosProximaFecha(D, sanciones = calcularSanciones(D)) {
     ...j, proximo: pendientes.find((p) => p.local_id === j.equipo_id || p.visitante_id === j.equipo_id) || null,
   }));
 }
+
+// ── Tabla: columnas (la misma fuente para la web pública y la placa) ──
+/** Columnas numéricas de la tabla de posiciones, en orden. */
+export const COLUMNAS_TABLA = [
+  { k: 'pj', t: 'PJ', titulo: 'Partidos jugados' },
+  { k: 'g', t: 'G', titulo: 'Ganados' },
+  { k: 'e', t: 'E', titulo: 'Empatados' },
+  { k: 'p', t: 'P', titulo: 'Perdidos' },
+  { k: 'gf', t: 'GF', titulo: 'Goles a favor' },
+  { k: 'gc', t: 'GC', titulo: 'Goles en contra' },
+  { k: 'dg', t: 'DG', titulo: 'Diferencia de gol' },
+  { k: 'pts', t: 'Pts', titulo: 'Puntos' },
+];
+
+/** Valor a mostrar de una columna (la diferencia de gol lleva "+"). */
+export function valorColumna(fila, k) {
+  const v = fila[k] ?? 0;
+  return k === 'dg' && v > 0 ? `+${v}` : String(v);
+}
+
+// ── Nombres cortos ──
+const PARTICULAS = new Set(['de', 'del', 'la', 'las', 'los', 'di', 'da', 'das', 'do', 'dos', 'van', 'von', 'le', 'mc', 'san']);
+
+/** Apellido de "Juan Pérez" → "Pérez"; "Ángel Di María" → "Di María"; "M. García" → "García"; "Rulo" → "Rulo". */
+export function apellidoDe(nombre) {
+  const t = String(nombre || '').trim().split(/\s+/).filter(Boolean);
+  if (t.length <= 1) return t[0] || '';
+  let i = t.length - 1;
+  while (i > 1 && PARTICULAS.has(t[i - 1].toLowerCase())) i--;
+  return t.slice(i).join(' ');
+}
+
+/**
+ * Nombre corto para las listas: el apellido; si otro del mismo equipo tiene el mismo apellido, con la
+ * inicial del nombre ("J. Pérez"). `delEquipo`: todos los nombres conocidos de ese equipo.
+ */
+export function nombreCorto(nombre, delEquipo = []) {
+  const n = String(nombre || '').trim().replace(/\s+/g, ' ');
+  const ap = apellidoDe(n);
+  if (!ap || ap === n) return n;
+  const repetido = delEquipo.some((o) => {
+    const x = String(o || '').trim().replace(/\s+/g, ' ');
+    return x.toLowerCase() !== n.toLowerCase() && apellidoDe(x).toLowerCase() === ap.toLowerCase();
+  });
+  if (!repetido) return ap;
+  const primero = n.split(' ')[0];
+  return `${primero.replace(/\.$/, '').charAt(0).toUpperCase()}. ${ap}`;
+}
+
+// ── Lo que pasó en un partido (lista, detalle y placa) ──
+/**
+ * Goles y tarjetas de un partido por lado, con la regla del reglamento: la doble amarilla cuenta como roja
+ * (y sus amarillas no se cuentan). Si el equipo no se presentó, no hay goles ni tarjetas.
+ * { local: { goles:[{nombre, corto, n, enContra}], sinIdentificar, amarillas:[{nombre, corto, n}], dobles:[…], rojas:[…], expulsados:[…] },
+ *   visitante: {…}, stats: { goles:[l, v], amarillas:[l, v], rojas:[l, v] } }
+ */
+export function incidenciasPartido(D, p) {
+  const vacio = () => ({ goles: [], sinIdentificar: 0, amarillas: [], dobles: [], rojas: [], expulsados: [] });
+  const res = { local: vacio(), visitante: vacio(), stats: { goles: [0, 0], amarillas: [0, 0], rojas: [0, 0] } };
+  res.stats.goles = [num(p.goles_local) ?? 0, num(p.goles_visitante) ?? 0];
+  if (p.no_presentado && p.estado === 'finalizado') return res;
+  const ladoDe = (eqId) => (eqId === p.local_id ? 'local' : eqId === p.visitante_id ? 'visitante' : null);
+  // Nombres conocidos por equipo, para decidir si hace falta la inicial
+  const nombres = { local: [], visitante: [] };
+  for (const j of D.jugadores || []) { const l = ladoDe(j.equipo_id); if (l) nombres[l].push(j.nombre); }
+  const goles = (D.goles || []).filter((g) => g.partido_id === p.id)
+    .sort((a, b) => (a.minuto ?? 999) - (b.minuto ?? 999) || String(a.created_at).localeCompare(String(b.created_at)));
+  const tarjetas = tarjetasPorJugadorYPartido(D, new Set([p.id]));
+  for (const g of goles) { const l = ladoDe(g.equipo_id); if (l && !esSinIdentificar(g)) nombres[l].push(g.jugador_nombre); }
+  for (const t of tarjetas) { const l = ladoDe(t.equipo_id); if (l) nombres[l].push(t.nombre); }
+  const corto = (l, nombre) => nombreCorto(nombre, nombres[l]);
+
+  for (const g of goles) {
+    const l = ladoDe(g.equipo_id);
+    if (!l) continue;
+    if (esSinIdentificar(g)) { res[l].sinIdentificar++; continue; }
+    const nombre = String(g.jugador_nombre || '').trim() || 'Sin nombre';
+    let x = res[l].goles.find((y) => y.nombre.toLowerCase() === nombre.toLowerCase() && y.enContra === !!g.en_contra);
+    if (!x) { x = { nombre, corto: corto(l, nombre), n: 0, enContra: !!g.en_contra }; res[l].goles.push(x); }
+    x.n++;
+  }
+  for (const t of tarjetas) {
+    const l = ladoDe(t.equipo_id);
+    if (!l) continue;
+    const base = { nombre: t.nombre, corto: corto(l, t.nombre) };
+    const i = l === 'local' ? 0 : 1;
+    if (t.amarillas > 0) { res[l].amarillas.push({ ...base, n: t.amarillas }); res.stats.amarillas[i] += t.amarillas; }
+    if (t.doble) res[l].dobles.push({ ...base, n: 1 });
+    if (t.rojaDirecta) res[l].rojas.push({ ...base, n: 1 });
+    if (t.expulsado) {
+      res[l].expulsados.push({ ...base, doble: t.doble && !t.rojaDirecta });
+      res.stats.rojas[i] += (t.doble ? 1 : 0) + (t.rojaDirecta ? 1 : 0);
+    }
+  }
+  return res;
+}

@@ -2,6 +2,7 @@
 import { esc, inicial, textoSobre, fechaCorta, fechaLarga, fechaLargaMin, hora } from './util.js';
 import {
   esReprogramado, nombreCruce, esSinIdentificar, tieneResultado, ganadorPartido, libresDeFecha, fechasOrdenadas,
+  incidenciasPartido,
 } from './calculos.js';
 
 const svg = (d, extra = '') =>
@@ -147,6 +148,12 @@ export function marcadorHTML(p) {
   return `<span class="p-marcador" role="img" aria-label="${esc(etiqueta)}"><span class="${clase}" aria-hidden="true">${g('local')}</span><span class="${clase}" aria-hidden="true">${g('visitante')}</span></span>`;
 }
 
+/** Nombres largos: en celular van un poco más chicos para que entren en 2 renglones (nunca se cortan). */
+export function claseLargo(nombre) {
+  const n = String(nombre || '').length;
+  return n > 30 ? 'muy-largo' : n > 20 ? 'largo' : '';
+}
+
 /** Renglón principal: estado, local con escudo, marcador, visitante. Con spans: va también dentro de un botón. */
 export function lineaPartido(p, fecha, eqs) {
   const st = estadoPartido(p, fecha);
@@ -154,7 +161,8 @@ export function lineaPartido(p, fecha, eqs) {
   const lado = (l) => {
     const eq = eqs.get(p[`${l}_id`]);
     const gana = r && r.ganador === p[`${l}_id`];
-    const nombre = `<span class="nombre ${gana ? 'gana' : ''} ${eq ? '' : 'origen'}">${esc(nombreLado(p, l, eqs))}</span>`;
+    const n = nombreLado(p, l, eqs);
+    const nombre = `<span class="nombre ${gana ? 'gana' : ''} ${eq ? '' : 'origen'} ${claseLargo(n)}">${esc(n)}</span>`;
     const esc_ = escudo(eq, 20);
     return `<span class="p-lado ${l}">${l === 'local' ? nombre + esc_ : esc_ + nombre}</span>`;
   };
@@ -178,19 +186,43 @@ export function extrasPartido(p, fecha, eqs) {
   return res.join('');
 }
 
+/** Pelotita chica para los goles. */
+export function icoPelota() {
+  return '<svg class="ico-pelota" width="12" height="12" viewBox="0 0 24 24" role="img" aria-label="Gol"><circle cx="12" cy="12" r="10" fill="#fff" stroke="currentColor" stroke-width="2"/><path d="M12 7.2l4.1 3-1.6 4.8h-5l-1.6-4.8z" fill="currentColor"/></svg>';
+}
+
+/** "×2" si hizo más de uno; "(e/c)" si fue en contra. */
+export function textoCuenta(x) {
+  return `${x.enContra ? ' (e/c)' : ''}${x.n > 1 ? ` ×${x.n}` : ''}`;
+}
+
+/**
+ * Fila de la lista de partidos (web pública): debajo de cada equipo, solo goles (pelotita + apellido) y
+ * expulsados (tarjeta roja; la doble amarilla también). Sin amarillas. Si se jugó o se está jugando,
+ * toda la fila abre el detalle del partido.
+ */
 export function filaPartido(D, p, fecha, eqs) {
   // Lo cargado se muestra solo si el partido está en juego o terminado (la carga directa no se ve hasta guardarla)
   const visible = partidoVisible(p);
-  const goles = visible ? golesPorLado(D, p) : { local: '', visitante: '' };
-  const tarj = visible && !(p.no_presentado && p.estado === 'finalizado') ? tarjetasPorLado(D, p) : { local: [], visitante: [] };
-  const ladoTarjetas = (lista) => lista.map((t) => `<span class="t">${icoTarjeta(t.tipo)}${esc(t.nombre)}</span>`).join('');
-  return `
-    <div class="partido">
+  const inc = visible ? incidenciasPartido(D, p) : null;
+  const items = (l) => {
+    if (!inc) return '';
+    const g = inc[l].goles.map((x) => `<span class="inc">${icoPelota()}${esc(x.corto)}${esc(textoCuenta(x))}</span>`);
+    const r = inc[l].expulsados.map((x) => `<span class="inc">${icoTarjeta('roja')}${esc(x.corto)}</span>`);
+    return [...g, ...r].join('');
+  };
+  const il = items('local');
+  const iv = items('visitante');
+  const cuerpo = `
       ${lineaPartido(p, fecha, eqs)}
-      ${goles.local || goles.visitante ? `<div class="p-goles"><span class="l">${esc(goles.local)}</span><span class="v">${esc(goles.visitante)}</span></div>` : ''}
-      ${tarj.local.length || tarj.visitante.length ? `<div class="p-tarjetas"><span class="l">${ladoTarjetas(tarj.local)}</span><span class="v">${ladoTarjetas(tarj.visitante)}</span></div>` : ''}
-      ${extrasPartido(p, fecha, eqs)}
-    </div>`;
+      ${il || iv ? `<div class="p-inc"><span class="l">${il}</span><span class="v">${iv}</span></div>` : ''}
+      ${extrasPartido(p, fecha, eqs)}`;
+  if (!visible) return `<div class="partido">${cuerpo}</div>`;
+  return `
+    <a class="partido partido-link" href="#partidos/${esc(p.id)}" data-partido="${esc(p.id)}">
+      ${cuerpo}
+      <span class="ver-detalle">Ver detalle ›</span>
+    </a>`;
 }
 
 export function filaActividad(a) {

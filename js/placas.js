@@ -2,6 +2,7 @@
 import {
   cfg, calcularTabla, calcularGoleadores, fechasOrdenadas, ganadorPartido, armarCruces, hayPlayoff, NOMBRE_RONDA,
   nombreCruce, esReprogramado, tieneResultado, COLUMNAS_TABLA, valorColumna, incidenciasPartido,
+  libresDeFecha,
 } from './calculos.js';
 import { itemsDeFecha } from './fixture.js';
 import { fechaCorta, fechaLarga, fechaLargaMin, hora, inicial, textoSobre, toISO } from './util.js';
@@ -435,7 +436,6 @@ export async function placaGoleadores(D) {
   return cv;
 }
 
-/** 5. Próxima fecha: partidos con día y hora, actividades y reprogramados */
 /** Un partido de la próxima fecha: hora a la izquierda; escudos grandes con el nombre abajo y "vs" en el medio. */
 function filaProxima(ctx, it, f, y, h, eqs) {
   rect(ctx, 64, y, W - 128, h, 16, '#fff');
@@ -465,6 +465,25 @@ function filaProxima(ctx, it, f, y, h, eqs) {
   }
 }
 
+/** Franja "Libre: [escudo] Equipo", centrada. */
+function franjaLibre(ctx, equipos, y, h) {
+  const TAM = 34;
+  const ESC = 56;
+  const nombres = equipos.map((e) => e.nombre).join(', ');
+  rect(ctx, 64, y, W - 128, h, 16, '#e8eef7');
+  fuente(ctx, 600, TAM);
+  const wEti = ctx.measureText('Libre:').width;
+  fuente(ctx, 700, TAM);
+  const maxNom = W - 128 - 48 - wEti - ESC - 32;
+  const wNom = Math.min(ctx.measureText(nombres).width, maxNom);
+  const x = (W - (wEti + 16 + ESC + 16 + wNom)) / 2;
+  const cy = y + h / 2;
+  texto(ctx, 'Libre:', x, cy, { tam: TAM, peso: 600, color: '#4f5b6b' });
+  dibujarEscudo(ctx, equipos[0], x + wEti + 16 + ESC / 2, cy, ESC);
+  texto(ctx, nombres, x + wEti + 16 + ESC + 16, cy, { tam: TAM, peso: 700, maxW: maxNom + 1 });
+}
+
+/** 5. Próxima fecha: partidos con día y hora, actividades, reprogramados y, abajo, quién queda libre */
 export async function placaProxima(D, fechaId) {
   const f = fechaId ? D.fechas.find((x) => x.id === fechaId) : proximaFecha(D);
   const eqs = mapaEquipos(D);
@@ -480,9 +499,11 @@ export async function placaProxima(D, fechaId) {
   const GAP = 16;
   const nAct = items.filter((it) => it.tipo === 'actividad').length;
   const nPar = items.length - nAct;
-  const libre = 1230 - top - (items.length - 1) * GAP;
-  const hAct = Math.min(110, libre / Math.max(items.length, 1));
-  const hPar = nPar ? Math.min(290, (libre - nAct * hAct) / nPar) : 0;
+  const libres = libresDeFecha(D, f);
+  const hLibre = libres.length ? 80 : 0;
+  const espacio = 1230 - top - (items.length - 1) * GAP - (hLibre ? hLibre + GAP : 0);
+  const hAct = Math.min(110, espacio / Math.max(items.length, 1));
+  const hPar = nPar ? Math.min(290, (espacio - nAct * hAct) / nPar) : 0;
   let y = top;
   for (const it of items) {
     if (it.tipo === 'actividad') {
@@ -495,6 +516,7 @@ export async function placaProxima(D, fechaId) {
     filaProxima(ctx, it, f, y, hPar, eqs);
     y += hPar + GAP;
   }
+  if (hLibre) franjaLibre(ctx, libres, y, hLibre);
   return cv;
 }
 

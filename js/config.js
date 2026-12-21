@@ -9,4 +9,4 @@ export const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiO
 export const VERSION = '1.4.2';
 
 // Versión del panel: subir junto con CACHE_VERSION de /admin/sw.js, siempre en el mismo cambio.
-export const ADMIN_VERSION = '1.7.2';
+export const ADMIN_VERSION = '1.7.3';

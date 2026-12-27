@@ -10,6 +10,7 @@ import {
 import { itemsDeFecha } from './fixture.js';
 import { esc, plural, fechaLarga, hora } from './util.js';
 import { protegerSalida } from './salida.js';
+import { ofrecerInstalar } from './instalar.js';
 import {
   escudo, mapaEquipos, nombreLado, hayPenales, partidoVisible, icoTarjeta,
   filaPartido, filaActividad, selectorFecha, libresHTML, insigniasJugador, leyendaInsignias,
@@ -481,6 +482,7 @@ addEventListener('hashchange', () => { leerHash(); render(); });
 
 // ── Arranque ───────────────────────────────────────────────
 
+ofrecerInstalar();
 leerHash();
 pintarPestanas();
 protegerSalida(() => {

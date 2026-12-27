@@ -341,6 +341,15 @@ img.escudo { border: 1px solid var(--borde); }
 /* ── App instalable del panel ───────────────────────────── */
 .instalar { background: #fff; border: 1px solid var(--borde); border-radius: var(--radio); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
 .instalar b { font-size: 14px; }
+/* Web pública: cartel para instalar la app */
+.instalar-web { margin: 12px 10px 0; background: #fff; border: 1px solid var(--borde); border-radius: var(--radio); padding: 8px 4px 8px 12px; display: flex; align-items: center; gap: 10px; }
+.instalar-web img { border-radius: 8px; flex: 0 0 auto; }
+.instalar-web .txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.instalar-web .txt svg { vertical-align: -3px; }
+.instalar-web .btn { flex: 0 0 auto; }
+.instalar-web .btn-icono { color: var(--sec); }
+.instalar-web .btn + .btn-icono { margin-left: -8px; }
+.link-instalar { display: block; margin: 0 auto 16px; min-height: 44px; padding: 0 16px; border: 0; background: transparent; color: var(--azul); font-size: 13px; font-weight: 600; text-decoration: underline; }
 .ver-web { color: #fff; font-size: 12px; display: inline-flex; align-items: center; gap: 4px; padding: 10px 4px; min-height: 44px; white-space: nowrap; }
 .ver-web svg { width: 16px; height: 16px; }
 .cab-derecha { display: flex; flex-direction: column; align-items: flex-end; gap: 0; }

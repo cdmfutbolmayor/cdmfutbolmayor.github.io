@@ -2,10 +2,10 @@
 import {
   cfg, calcularTabla, calcularGoleadores, fechasOrdenadas, ganadorPartido, armarCruces, hayPlayoff, NOMBRE_RONDA,
   nombreCruce, esReprogramado, tieneResultado, COLUMNAS_TABLA, valorColumna, incidenciasPartido,
-  libresDeFecha,
+  libresDeFecha, tarjetasDeFecha,
 } from './calculos.js';
 import { itemsDeFecha } from './fixture.js';
-import { fechaCorta, fechaLarga, fechaLargaMin, hora, inicial, textoSobre, toISO } from './util.js';
+import { fechaCorta, fechaLarga, fechaLargaMin, hora, inicial, plural, textoSobre, toISO } from './util.js';
 import { golesPorLado, hayPenales, mapaEquipos, nombreLado, textoFinAnticipado, textoCuenta } from './ui.js';
 
 const W = 1080;
@@ -140,10 +140,10 @@ function dibujarPelota(ctx, cx, cy, d) {
   ctx.restore();
 }
 
-/** Tarjeta roja chica, centrada en (cx, cy). */
-function dibujarRoja(ctx, cx, cy, alto) {
+/** Tarjeta chica (roja, si no se pide otro color), centrada en (cx, cy). */
+function dibujarTarjeta(ctx, cx, cy, alto, color = '#d32f2f') {
   const ancho = alto * 0.7;
-  rect(ctx, cx - ancho / 2, cy - alto / 2, ancho, alto, 3, '#d32f2f');
+  rect(ctx, cx - ancho / 2, cy - alto / 2, ancho, alto, 3, color);
 }
 
 function dibujarEscudo(ctx, eq, cx, cy, d) {
@@ -276,7 +276,7 @@ function dibujarResultado(ctx, p, m, y, h, eqs) {
       const x0 = x - (ancho + 34) / 2; // ícono (24) + espacio (10) + texto, centrado bajo el equipo
       const cyItem = yy + it.alto / 2;
       const yIcono = cyItem - ((lineas.length - 1) * tam * 1.2) / 2; // a la altura del 1er renglón
-      if (it.tipo === 'gol') dibujarPelota(ctx, x0 + 12, yIcono, 24); else dibujarRoja(ctx, x0 + 12, yIcono, 26);
+      if (it.tipo === 'gol') dibujarPelota(ctx, x0 + 12, yIcono, 24); else dibujarTarjeta(ctx, x0 + 12, yIcono, 26);
       escribirLineas(ctx, { lineas, tam }, x0 + 34, cyItem, { peso: 500, align: 'left', color: '#1a1a1a' });
       yy += it.alto;
     }
@@ -520,6 +520,105 @@ export async function placaProxima(D, fechaId) {
   return cv;
 }
 
+// Medidas de la placa de tarjetas, en una columna de equipos y en dos.
+const TARJ = {
+  1: { w: 952, pad: 28, escudo: 64, tamEq: 38, tamNom: 32, tamAc: 24, chipW: 176, chipH: 50, tamChip: 30, tarj: 40, fila: 76 },
+  2: { w: 464, pad: 18, escudo: 48, tamEq: 30, tamNom: 26, tamAc: 21, chipW: 118, chipH: 42, tamChip: 23, tarj: 32, fila: 62 },
+};
+
+/** Como partirLineas, pero nunca se pasa de maxW: una palabra larguísima se parte. */
+function partirSinPasarse(ctx, t, maxW, opciones) {
+  fuente(ctx, opciones.peso, opciones.min);
+  const palabras = String(t ?? '').trim().split(/\s+/).flatMap((p) => {
+    const trozos = [];
+    let actual = '';
+    for (const letra of p) {
+      if (actual && ctx.measureText(actual + letra).width > maxW) { trozos.push(actual); actual = letra; } else actual += letra;
+    }
+    return [...trozos, actual];
+  });
+  return partirLineas(ctx, palabras.join(' '), maxW, { max: 8, ...opciones });
+}
+
+function medirTarjetasEquipo(ctx, grupo, eq, m) {
+  const nombre = partirSinPasarse(ctx, eq ? eq.nombre : '', m.w - m.pad * 2 - m.escudo - 16, { tam: m.tamEq, peso: 700, min: 22 });
+  const cab = Math.max(m.escudo, nombre.lineas.length * nombre.tam * 1.2) + 28;
+  const anchoTarjetas = m.tarj * 0.7 * 2 + 8;
+  const nomW = m.w - m.pad * 2 - m.chipW - 16 - anchoTarjetas - 16;
+  const filas = grupo.jugadores.map((j) => {
+    const nom = partirSinPasarse(ctx, j.nombre, nomW, { tam: m.tamNom, peso: 600, min: 20 });
+    const altoNom = nom.lineas.length * nom.tam * 1.2;
+    const altoTxt = altoNom + (j.amarillas ? m.tamAc * 1.3 : 0);
+    return { j, nom, altoNom, altoTxt, h: Math.max(m.fila, altoTxt + 24) };
+  });
+  return { eq, nombre, cab, filas, anchoTarjetas, alto: cab + filas.reduce((t, f) => t + f.h, 0) + 8 };
+}
+
+function dibujarTarjetasEquipo(ctx, b, x, y, m) {
+  rect(ctx, x, y, m.w, b.alto, 16, '#fff');
+  dibujarEscudo(ctx, b.eq, x + m.pad + m.escudo / 2, y + b.cab / 2, m.escudo);
+  escribirLineas(ctx, b.nombre, x + m.pad + m.escudo + 16, y + b.cab / 2, { peso: 700, color: AZUL, align: 'left' });
+  const der = x + m.w - m.pad;
+  const xTarj = der - m.chipW - 16 - b.anchoTarjetas;
+  const medio = m.tarj * 0.35;
+  let fy = y + b.cab;
+  for (const { j, nom, altoNom, altoTxt, h } of b.filas) {
+    ctx.fillStyle = '#e2e7ef';
+    ctx.fillRect(x + m.pad, fy, m.w - m.pad * 2, 2);
+    const cy = fy + h / 2 + 1;
+    const arriba = cy - altoTxt / 2;
+    escribirLineas(ctx, nom, x + m.pad, arriba + altoNom / 2, { peso: 600, align: 'left' });
+    if (j.amarillas) {
+      texto(ctx, `Acumula ${plural(j.acumuladas, 'amarilla', 'amarillas')}`, x + m.pad, arriba + altoNom + m.tamAc * 0.65,
+        { tam: m.tamAc, peso: 500, color: '#4f5b6b', maxW: xTarj - 12 - x - m.pad });
+      dibujarTarjeta(ctx, xTarj + medio, cy, m.tarj, '#f9c21a');
+    }
+    if (j.rojas) dibujarTarjeta(ctx, xTarj + b.anchoTarjetas - medio, cy, m.tarj);
+    if (j.suspension) {
+      rect(ctx, der - m.chipW, cy - m.chipH / 2, m.chipW, m.chipH, 10, '#fde7e7');
+      texto(ctx, j.suspension.aDefinir ? 'A definir' : plural(j.suspension.fechas, 'fecha', 'fechas'), der - m.chipW / 2, cy + 1,
+        { tam: m.tamChip, peso: 700, color: '#b71c1c', align: 'center', maxW: m.chipW - 12 });
+    }
+    fy += h;
+  }
+}
+
+/** Tarjetas de la fecha: por equipo, las amarillas y rojas de cada jugador y la suspensión que le toca. Sin multas. */
+export async function placaTarjetas(D, fechaId) {
+  const f = D.fechas.find((x) => x.id === fechaId);
+  const eqs = mapaEquipos(D);
+  const grupos = tarjetasDeFecha(D, fechaId);
+  const top = 290;
+  const GAP = 18;
+  const PIE = 120;
+  await prepararFuentes();
+  const ctxM = document.createElement('canvas').getContext('2d');
+  const medir = (m) => grupos.map((g) => medirTarjetasEquipo(ctxM, g, eqs.get(g.equipo_id), m));
+  const altoDe = (bs) => bs.reduce((t, b) => t + b.alto, 0) + Math.max(bs.length - 1, 0) * GAP;
+
+  let m = TARJ[1];
+  let columnas = [medir(m)];
+  if (top + altoDe(columnas[0]) + PIE > 2400 && grupos.length > 1) {
+    // Muy larga: dos columnas, cortando la lista donde queden más parejas (se lee primero la izquierda)
+    m = TARJ[2];
+    const bs = medir(m);
+    const cortes = bs.slice(1).map((_, i) => [bs.slice(0, i + 1), bs.slice(i + 1)]);
+    const largo = (c) => Math.max(...c.map(altoDe));
+    columnas = cortes.reduce((a, c) => (largo(c) < largo(a) ? c : a));
+  }
+  const alto = Math.ceil(Math.max(H, top + Math.max(...columnas.map(altoDe)) + PIE));
+  const { cv, ctx } = await base(D, `Tarjetas · ${nombreFecha(D, f)}`, textoProxima(D, f), alto);
+  if (!grupos.length) texto(ctx, 'No hubo tarjetas en esta fecha.', W / 2, 500, { tam: 36, color: '#fff', align: 'center' });
+  columnas.forEach((bs, i) => {
+    let y = top;
+    for (const b of bs) {
+      dibujarTarjetasEquipo(ctx, b, 64 + i * (m.w + 24), y, m);
+      y += b.alto + GAP;
+    }
+  });
+  return cv;
+}
+
 /** 6. Cruces del playoff */
 export async function placaPlayoff(D) {
   const c = cfg(D);
@@ -679,6 +778,7 @@ export async function compartirArchivo(file) {
 
 export const TIPOS_PLACA = [
   { id: 'fecha', texto: 'Resultados de la fecha' },
+  { id: 'tarjetas', texto: 'Tarjetas de la fecha' },
   { id: 'tabla', texto: 'Tabla de posiciones' },
   { id: 'goleadores', texto: 'Goleadores' },
   { id: 'proxima', texto: 'Próxima fecha' },

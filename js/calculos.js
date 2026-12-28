@@ -675,6 +675,11 @@ const claveOrden = (D) => {
   return (p) => `${String(p.dia || '').slice(0, 10)} ${String(p.hora || '').slice(0, 5)} ${String(fechas.get(p.fecha_id)?.numero ?? 0).padStart(3, '0')}`;
 };
 
+/** Ordena partidos por cuándo se juegan (día y hora; un reprogramado va donde se jugó). */
+const enOrdenDeJuego = (partidos, k) => [...partidos].sort((a, b) => k(a).localeCompare(k(b)) || String(a.id).localeCompare(String(b.id)));
+
+const estaTerminado = (p) => p.estado === 'finalizado' && !!p.local_id && !!p.visitante_id;
+
 /** Texto de un monto: 15000 → "$15.000" */
 export function pesos(n) {
   const s = String(Math.round(Number(n) || 0));
@@ -692,12 +697,12 @@ export function pesos(n) {
 export function calcularSanciones(D, { antesDe = null } = {}) {
   const c = cfg(D);
   const k = claveOrden(D);
-  let partidos = (D.partidos || []).filter((p) => p.estado === 'finalizado' && p.local_id && p.visitante_id);
+  let partidos = (D.partidos || []).filter(estaTerminado);
   if (antesDe) {
     const lim = k(antesDe);
     partidos = partidos.filter((p) => p.id !== antesDe.id && k(p) < lim);
   }
-  partidos.sort((a, b) => k(a).localeCompare(k(b)) || String(a.id).localeCompare(String(b.id)));
+  partidos = enOrdenDeJuego(partidos, k);
   const orden = new Map(partidos.map((p, i) => [p.id, i]));
   const guardadas = new Map((D.sanciones || []).map((s) => [s.clave, s]));
   const umbrales = (c.amarillas_umbrales || []).map(Number);
@@ -781,6 +786,60 @@ export function suspendidosProximaFecha(D, sanciones = calcularSanciones(D)) {
   return sanciones.filter((j) => j.suspendido).map((j) => ({
     ...j, proximo: pendientes.find((p) => p.local_id === j.equipo_id || p.visitante_id === j.equipo_id) || null,
   }));
+}
+
+/**
+ * Tarjetas de una fecha (solo partidos terminados), por equipo, con la suspensión que le tocó a cada jugador.
+ * [{ equipo_id, jugadores: [{ clave, jugador_id, nombre, amarillas, rojas, acumuladas, suspension }] }]
+ *   amarillas / rojas: las de esa fecha (la doble amarilla es 1 roja).
+ *   acumuladas: amarillas en el torneo hasta ese partido inclusive (no cambia cuando se juegan las fechas siguientes).
+ *   suspension: null | { fechas: n } (las que le dieron, no las que le restan) | { aDefinir: true }
+ */
+export function tarjetasDeFecha(D, fechaId) {
+  const orden = new Map(enOrdenDeJuego((D.partidos || []).filter(estaTerminado), claveOrden(D)).map((p, i) => [p.id, i]));
+  const deLaFecha = new Set((D.partidos || []).filter((p) => p.fecha_id === fechaId && orden.has(p.id)).map((p) => p.id));
+  const sanciones = new Map(calcularSanciones(D).map((j) => [j.clave, j.sanciones]));
+  const todas = tarjetasPorJugadorYPartido(D, new Set(orden.keys()));
+
+  const equipos = new Map();
+  for (const x of todas) {
+    if (!deLaFecha.has(x.partido_id)) continue;
+    const n = conteoTarjetas(x);
+    if (!n.amarillas && !n.rojas) continue;
+    if (!equipos.has(x.equipo_id)) equipos.set(x.equipo_id, new Map());
+    const js = equipos.get(x.equipo_id);
+    const j = js.get(x.clave) || { clave: x.clave, jugador_id: x.jugador_id, nombre: x.nombre, amarillas: 0, rojas: 0, hasta: -1 };
+    j.amarillas += n.amarillas;
+    j.rojas += n.rojas;
+    j.hasta = Math.max(j.hasta, orden.get(x.partido_id));
+    js.set(x.clave, j);
+  }
+
+  const suspensionDe = (clave) => {
+    const ss = (sanciones.get(clave) || []).filter((s) => deLaFecha.has(s.partido_id) && !s.multa_pagada);
+    if (ss.some((s) => s.fechas === null)) return { aDefinir: true };
+    const fechas = ss.reduce((t, s) => t + s.fechas, 0);
+    return fechas > 0 ? { fechas } : null;
+  };
+  const nombres = new Map((D.equipos || []).map((e) => [e.id, e.nombre]));
+  return [...equipos].map(([equipo_id, js]) => ({
+    equipo_id,
+    jugadores: [...js.values()].map(({ hasta, ...j }) => ({
+      ...j,
+      acumuladas: todas.filter((x) => x.clave === j.clave && orden.get(x.partido_id) <= hasta).reduce((t, x) => t + x.amarillas, 0),
+      suspension: suspensionDe(j.clave),
+    })).sort((a, b) => (b.rojas > 0) - (a.rojas > 0) || porNombre(a, b)),
+  })).sort((a, b) => porNombre({ nombre: nombres.get(a.equipo_id) || '' }, { nombre: nombres.get(b.equipo_id) || '' }));
+}
+
+/** Expulsados de una fecha (partidos terminados), por equipo y nombre: [{ clave, nombre, equipo_id, tipo, fechas }]. clave: la de la sanción. */
+export function rojasDeFecha(D, fechaId) {
+  const deLaFecha = new Set((D.partidos || []).filter((p) => p.fecha_id === fechaId).map((p) => p.id));
+  const nombres = new Map((D.equipos || []).map((e) => [e.id, e.nombre]));
+  return calcularSanciones(D)
+    .flatMap((j) => j.sanciones.filter((s) => s.tipo !== 'amarillas' && deLaFecha.has(s.partido_id))
+      .map((s) => ({ clave: s.clave, nombre: j.nombre, equipo_id: j.equipo_id, tipo: s.tipo, fechas: s.fechas })))
+    .sort((a, b) => porNombre({ nombre: nombres.get(a.equipo_id) || '' }, { nombre: nombres.get(b.equipo_id) || '' }) || porNombre(a, b));
 }
 
 // ── Tabla: columnas (la misma fuente para la web pública y la placa) ──

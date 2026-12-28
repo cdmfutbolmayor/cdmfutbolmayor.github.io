@@ -7,7 +7,7 @@ import {
   nombreCruce, tieneResultado, CONFIG_DEFECTO, parsearOrigen,
   calcularSanciones, suspendidoPara, suspendidosProximaFecha, gruposParaSorteo, equiposParaDescalificar,
   resultadoSinJugadores, marcadorOficial, pesos, NOMBRE_TARJETA, claveJugadorDe,
-  cuerpoTecnicoDe, MAX_CUERPO_TECNICO, tarjetasParaMostrar,
+  cuerpoTecnicoDe, MAX_CUERPO_TECNICO, tarjetasParaMostrar, tarjetasDeFecha, rojasDeFecha,
 } from './calculos.js';
 import {
   armarFixture, armarPlayoff, moverFecha, puedeRegenerarFixture, itemsDeFecha, estadoSorteo, plantillaFixture, diasDeJuego,
@@ -20,7 +20,7 @@ import {
   libresHTML, selectorFecha, icoTarjeta, textoFinAnticipado, insigniasJugador, leyendaInsignias, INSIGNIAS,
 } from './ui.js';
 import {
-  placaPartido, placaFecha, placaTabla, placaGoleadores, placaProxima, placaPlayoff, placaFixture, archivoDePlaca, compartirArchivo, TIPOS_PLACA,
+  placaPartido, placaFecha, placaTarjetas, placaTabla, placaGoleadores, placaProxima, placaPlayoff, placaFixture, archivoDePlaca, compartirArchivo, TIPOS_PLACA,
 } from './placas.js';
 
 const app = document.getElementById('app');
@@ -68,14 +68,17 @@ const nombreDe = (userId) => (userId && estado.nombres[userId]) || null;
 const pendientes = [];
 let reintentando = false;
 
-async function guardar(fn, { ok, recargar = true } = {}) {
+/** reintentar: false → si no hay conexión no queda en la cola (quien llama deja el dato en pantalla para probar de nuevo). */
+async function guardar(fn, { ok, recargar = true, reintentar: encolar = true } = {}) {
   try {
     const r = await fn();
     if (recargar) await almacen.recargar();
     if (ok) aviso(ok, 'ok', 1800);
     return r ?? true;
   } catch (err) {
-    if (esErrorDeRed(err)) {
+    if (esErrorDeRed(err) && !encolar) {
+      aviso('Sin conexión. No se guardó.', 'error', 4500);
+    } else if (esErrorDeRed(err)) {
       aviso('Sin conexión. No se guardó. Lo vamos a reintentar solo.', 'error', 4500);
       pendientes.push(fn);
       estado.conectado = false;
@@ -1633,10 +1636,10 @@ function vistaSanciones() {
     </section>`;
 }
 
-/** Guarda lo que no se puede calcular de una sanción (fechas o multa pagada). Solo admin. */
-async function guardarSancion(clave, cambios) {
+/** Guarda lo que no se puede calcular de una sanción (fechas o multa pagada). Solo admin. Devuelve si se guardó. */
+async function guardarSancion(clave, cambios, { reintentar: encolar = true } = {}) {
   const j = calcularSanciones(D()).find((x) => x.sanciones.some((s) => s.clave === clave));
-  if (!j) return;
+  if (!j) return false;
   if (!D().sanciones) almacen.D.sanciones = [];
   let fila = D().sanciones.find((s) => s.clave === clave);
   if (fila && String(fila.id).startsWith('tmp-')) { await almacen.recargar(); fila = D().sanciones.find((s) => s.clave === clave); }
@@ -1645,15 +1648,16 @@ async function guardarSancion(clave, cambios) {
   render();
   const r = await guardar(() => (fila
     ? db.actualizar('sanciones', fila.id, cambios)
-    : db.insertar('sanciones', [{ clave, equipo_id: j.equipo_id, jugador_id: j.jugador_id, jugador_nombre: String(j.nombre).slice(0, 60), ...cambios }])), { ok: 'Guardado' });
+    : db.insertar('sanciones', [{ clave, equipo_id: j.equipo_id, jugador_id: j.jugador_id, jugador_nombre: String(j.nombre).slice(0, 60), ...cambios }])), { ok: 'Guardado', reintentar: encolar });
   if (!r) { await almacen.recargar(); render(); }
+  return !!r;
 }
 
 // ═════════════════════════════════════════════════════════════
 // PLACAS
 // ═════════════════════════════════════════════════════════════
 
-async function mostrarPlaca(generar, nombre) {
+async function mostrarPlaca(generar, nombre, nota = '') {
   aviso('Armando la placa…', 'info', 1200);
   let cv;
   try {
@@ -1668,6 +1672,7 @@ async function mostrarPlaca(generar, nombre) {
   const d = document.createElement('dialog');
   d.className = 'dialogo';
   d.innerHTML = `<form method="dialog">
+      ${nota ? `<p role="status">${esc(nota)}</p>` : ''}
       <img src="${url}" alt="Vista previa de la placa" style="width:100%;border-radius:8px;display:block">
       <div class="dialogo-botones">
         <button class="btn secundario" value="cerrar">Cerrar</button>
@@ -1683,8 +1688,87 @@ async function mostrarPlaca(generar, nombre) {
   d.showModal();
 }
 
+/** Tarjetas de la fecha: si hubo rojas, el admin carga antes las fechas que dio el árbitro. */
+async function placaDeTarjetas(f) {
+  if (!tarjetasDeFecha(D(), f.id).length) { aviso('No hubo tarjetas en esta fecha.'); return; }
+  if (soyAdmin() && rojasDeFecha(D(), f.id).length && !(await cargarRojas(f))) return;
+  const faltan = D().partidos.some((p) => p.fecha_id === f.id && p.estado !== 'finalizado');
+  await mostrarPlaca(() => placaTarjetas(D(), f.id), `tarjetas-${tituloFecha(f)}`,
+    faltan ? 'Faltan terminar partidos de esta fecha: el listado puede cambiar.' : '');
+}
+
+/** Ventana "Rojas de la fecha N". Devuelve true si se guardó todo y hay que mostrar el listado. */
+function cargarRojas(f) {
+  const eqs = mapaEquipos(D());
+  const rojas = rojasDeFecha(D(), f.id);
+  const guardadas = new Map(rojas.map((r) => [r.clave, r.fechas])); // lo último que se sabe guardado
+  const d = document.createElement('dialog');
+  d.className = 'dialogo';
+  d.innerHTML = `<form novalidate>
+      <h2>Rojas de la fecha ${esc(f.numero)}</h2>
+      <div class="dialogo-cuerpo">
+        <p>¿Cuántas fechas dio el árbitro?</p>
+        <div>${rojas.map((r) => `
+          <label class="fila-roja">
+            <span class="n">${esc(r.nombre)}<small>${esc(eqs.get(r.equipo_id)?.nombre || '')} · ${r.tipo === 'roja' ? 'Roja directa' : 'Doble amarilla'}</small></span>
+            <input type="number" inputmode="numeric" min="0" max="99" step="1" class="entrada" value="${r.fechas ?? ''}" placeholder="?" aria-label="Fechas de suspensión de ${esc(r.nombre)}">
+          </label>`).join('')}</div>
+        <p class="ayuda">Si todavía no se sabe, dejalo vacío: sale "A definir".</p>
+        <p class="error-txt" role="alert" hidden></p>
+      </div>
+      <div class="dialogo-botones">
+        <button class="btn secundario" type="button" data-cancelar>Cancelar</button>
+        <button class="btn primario" type="submit">Ver listado</button>
+      </div>
+    </form>`;
+  document.body.appendChild(d);
+  const casilleros = [...d.querySelectorAll('input')];
+  const cancelar = d.querySelector('[data-cancelar]');
+  const ver = d.querySelector('[type=submit]');
+  const error = d.querySelector('[role=alert]');
+  const mostrarError = (t) => { error.textContent = t; error.hidden = !t; };
+  let guardando = false;
+  let listo = false;
+
+  d.querySelector('form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (guardando) return;
+    mostrarError('');
+    const malo = casilleros.find((c) => !c.validity.valid);
+    if (malo) { mostrarError('Poné un número entero de 0 a 99, o dejalo vacío.'); malo.focus(); return; }
+    guardando = true;
+    for (const x of [ver, cancelar, ...casilleros]) x.disabled = true;
+    try {
+      for (const [i, r] of rojas.entries()) {
+        const fechas = casilleros[i].value === '' ? null : Number(casilleros[i].value);
+        if (fechas === guardadas.get(r.clave)) continue;
+        if (!(await guardarSancion(r.clave, { fechas }, { reintentar: false }))) {
+          mostrarError(`No se pudieron guardar las fechas de ${r.nombre}. Probá de nuevo.`);
+          return;
+        }
+        guardadas.set(r.clave, fechas);
+      }
+      listo = true;
+    } catch (err) {
+      console.warn('[torneo]', err);
+      mostrarError('No se pudo guardar. Probá de nuevo.');
+    } finally {
+      guardando = false;
+      for (const x of [ver, cancelar, ...casilleros]) x.disabled = false;
+    }
+    if (listo) d.close();
+  });
+  cancelar.addEventListener('click', () => d.close());
+  d.addEventListener('cancel', (e) => { if (guardando) e.preventDefault(); });
+  return new Promise((ok) => {
+    d.addEventListener('close', () => { d.remove(); ok(listo); });
+    d.showModal();
+  });
+}
+
 function placaPorTipo(tipo) {
   const f = fechaResultados();
+  if (tipo === 'tarjetas' && f) { placaDeTarjetas(f); return; }
   const gen = {
     fecha: () => placaFecha(D(), f.id),
     tabla: () => placaTabla(D()),
@@ -1694,7 +1778,7 @@ function placaPorTipo(tipo) {
     fixture: () => placaFixture(D()),
   }[tipo];
   const nombres = { fecha: `resultados-${f ? tituloFecha(f) : ''}`, tabla: 'tabla', goleadores: 'goleadores', proxima: 'proxima-fecha', playoff: 'playoff', fixture: 'fixture' };
-  if (tipo === 'fecha' && !f) { aviso('Todavía no hay fechas.', 'error'); return; }
+  if ((tipo === 'fecha' || tipo === 'tarjetas') && !f) { aviso('Todavía no hay fechas.', 'error'); return; }
   mostrarPlaca(gen, nombres[tipo]);
 }
 

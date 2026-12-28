@@ -10,9 +10,9 @@ import {
   cuerpoTecnicoDe, MAX_CUERPO_TECNICO, tarjetasParaMostrar, tarjetasDeFecha, rojasDeFecha,
 } from './calculos.js';
 import {
-  armarFixture, armarPlayoff, moverFecha, puedeRegenerarFixture, itemsDeFecha, estadoSorteo, plantillaFixture, diasDeJuego,
+  armarFixture, armarPlayoff, moverFechaEnCadena, ordenAlCambiar, puedeRegenerarFixture, itemsDeFecha, estadoSorteo, plantillaFixture, diasDeJuego,
 } from './fixture.js';
-import { esc, plural, fechaLarga, fechaCorta, hora, esFeriadoEspecial, normalizarNombre, ordinal, parseISO } from './util.js';
+import { esc, plural, fechaLarga, fechaLargaMin, fechaCorta, hora, esFeriadoEspecial, normalizarNombre, ordinal, parseISO } from './util.js';
 import { protegerSalida } from './salida.js';
 import { elegirJugador } from './elegir-jugador.js';
 import {
@@ -51,6 +51,7 @@ const estado = {
   // Fixture
   fechaFix: null,
   abierto: null,
+  borrador: null, // { id, tabla, dia, hora }: día y hora escritos en el editor abierto, sin guardar
   // Equipos
   equipo: null,
   nuevoJugador: '',
@@ -878,6 +879,7 @@ function vistaFixture() {
   const filas = items.map((it) => {
     const key = it.id;
     const abierto = estado.abierto === key;
+    const escrito = abierto && estado.borrador?.id === key ? estado.borrador : {};
     const act = it.tipo === 'actividad';
     const reprog = !act && esReprogramado(it, f);
     const txt = act ? it.titulo : `${nombreLado(it, 'local', eqs)} vs ${nombreLado(it, 'visitante', eqs)}`;
@@ -892,8 +894,8 @@ function vistaFixture() {
           <div class="editor">
             ${act ? `<label class="campo">Qué se juega<input data-item="${key}" data-tipo="${it.tipo}" data-campo="titulo" value="${esc(it.titulo)}"></label>` : ''}
             <div class="dos">
-              <label class="campo">Día<input type="date" data-item="${key}" data-tipo="${it.tipo}" data-campo="dia" value="${esc(it.dia)}"></label>
-              <label class="campo">Hora<input type="time" data-item="${key}" data-tipo="${it.tipo}" data-campo="hora" value="${esc(hora(it.hora))}"></label>
+              <label class="campo">Día<input type="date" data-item="${key}" data-tipo="${it.tipo}" data-campo="dia" value="${esc(escrito.dia ?? it.dia)}"></label>
+              <label class="campo">Hora<input type="time" data-item="${key}" data-tipo="${it.tipo}" data-campo="hora" value="${esc(escrito.hora ?? hora(it.hora))}"></label>
             </div>
             <p class="ayuda">${act ? 'No cuenta para la tabla ni para los goleadores.' : 'Si el día no es el de la fecha, en la web aparece como reprogramado.'}</p>
             <div style="display:flex;gap:8px">
@@ -1067,14 +1069,86 @@ async function moverLaFecha() {
   });
   if (!r.valor || !r.datos.dia || r.datos.dia === f.dia_previsto) return;
   const nuevo = r.datos.dia;
-  const m = moverFecha(D(), f, nuevo);
+  const nombre = (x) => (x.fase === 'playoff' ? x.nombre || `Fecha ${x.numero}` : `Fecha ${x.numero}`);
+  const { anterior, movidas, jugadas } = moverFechaEnCadena(D(), f, nuevo);
+  if (anterior) {
+    await dialogo({
+      titulo: 'No se puede mover a ese día',
+      contenido: `<p>${esc(nombre(f))} no puede jugarse el ${esc(fechaLargaMin(nuevo))}: ${esc(nombre(anterior))}, que va antes, está prevista para el ${esc(fechaLargaMin(anterior.dia_previsto))}.</p>
+        <p class="ayuda">Elegí un día posterior o mové primero ${esc(nombre(anterior))}.</p>`,
+    });
+    return;
+  }
+  const siguientes = movidas.slice(1);
+  if (siguientes.length || jugadas.length) {
+    const fila = (m) => {
+      const feriado = esFeriadoEspecial(m.dia);
+      return `<li><b>${esc(nombre(m.fecha))}</b>: ${esc(fechaLarga(m.fecha.dia_previsto))} → ${esc(fechaLarga(m.dia))}${feriado ? `<br><span class="ayuda" style="color:var(--reprog)">${esc(feriado)}</span>` : ''}</li>`;
+    };
+    const c = await dialogo({
+      titulo: siguientes.length ? 'También se mueven las fechas siguientes' : 'Hay fechas siguientes ya jugadas',
+      contenido: `${siguientes.length ? `<p>Con este cambio, las fechas siguientes quedarían antes o el mismo día. Para mantener el orden se mueven todas juntas, a los próximos días de juego:</p>
+        <ul style="margin:0;padding-left:20px;display:flex;flex-direction:column;gap:6px">${movidas.map(fila).join('')}</ul>
+        <p class="ayuda">Los partidos reprogramados a otro día quedan como están.</p>` : ''}
+        ${jugadas.length ? `<p class="ayuda">${esc(jugadas.map(nombre).join(', '))}: ya hay partidos jugados o en juego, no se mueve aunque quede antes.</p>` : ''}`,
+      botones: [{ texto: 'Cancelar', valor: false, clase: 'secundario' }, { texto: siguientes.length ? 'Mover todas' : 'Mover igual', valor: true, clase: 'primario' }],
+    });
+    if (c.valor !== true) return;
+  }
   await guardar(async () => {
-    await db.actualizar('fechas', f.id, { dia_previsto: nuevo });
-    for (const p of m.partidos) await db.actualizar('partidos', p.id, { dia: p.dia });
-    for (const a of m.actividades) await db.actualizar('actividades', a.id, { dia: a.dia });
-  }, { ok: `Fecha movida al ${fechaLarga(nuevo).toLowerCase()}` });
-  const aviso2 = esFeriadoEspecial(nuevo);
+    // De la última a la primera: si se corta a mitad de camino, las fechas siguen en orden.
+    for (const m of movidas.slice().reverse()) {
+      await db.actualizar('fechas', m.fecha.id, { dia_previsto: m.dia });
+      await Promise.all([
+        ...m.partidos.map((p) => db.actualizar('partidos', p.id, { dia: p.dia })),
+        ...m.actividades.map((x) => db.actualizar('actividades', x.id, { dia: x.dia })),
+      ]);
+    }
+  }, { ok: siguientes.length ? `Se movieron ${movidas.length} fechas` : `Fecha movida al ${fechaLarga(nuevo).toLowerCase()}` });
+  const aviso2 = !siguientes.length && esFeriadoEspecial(nuevo); // con varias, ya se avisó en la lista
   if (aviso2) aviso(aviso2, 'info', 4000);
+}
+
+// Día y hora de un partido o actividad: se guardan al tocar "Listo" (o al salir del editor), no mientras se
+// escriben, para poder avisar una sola vez si cambia el orden de la fecha.
+
+/** Lo escrito en el editor abierto que todavía no se guardó (o null). */
+function borradorPendiente() {
+  const b = estado.borrador;
+  if (!b || b.id !== estado.abierto) return null;
+  const x = D()[b.tabla].find((y) => y.id === b.id);
+  if (!x) return null;
+  const v = { dia: b.dia ?? x.dia, hora: b.hora ?? hora(x.hora) };
+  return v.dia === x.dia && v.hora === hora(x.hora) ? null : { ...v, tabla: b.tabla, item: x };
+}
+
+/** Guarda el día y la hora escritos. Si cambia el orden, primero pide confirmación. false = no se guardó. */
+async function guardarBorrador() {
+  const b = borradorPendiente();
+  if (!b) { estado.borrador = null; return true; }
+  if (!b.dia || !b.hora) { aviso('Completá el día y la hora.', 'error'); return false; }
+  const f = D().fechas.find((x) => x.id === b.item.fecha_id);
+  const { cambia, juntos, items } = ordenAlCambiar(D(), f, b.item.id, b);
+  if (cambia || juntos.length) {
+    const eqs = mapaEquipos(D());
+    const nombre = (x) => (x.titulo !== undefined ? x.titulo : `${nombreLado(x, 'local', eqs)} vs ${nombreLado(x, 'visitante', eqs)}`);
+    const r = await dialogo({
+      titulo: cambia ? 'Cambia el orden de los partidos' : 'Dos partidos a la misma hora',
+      contenido: `${juntos.length ? `<p>${esc(nombre(b.item))} queda el mismo día y a la misma hora que ${esc(juntos.map(nombre).join(' y '))}.</p>` : ''}
+        <p>${cambia ? 'Con este cambio' : 'La fecha'} queda así:</p>
+        <ol style="margin:0;padding-left:20px;display:flex;flex-direction:column;gap:6px">${items.map((x) => {
+          const t = `${esc(fechaCorta(x.dia))} ${esc(hora(x.hora))} · ${esc(nombre(x))}`;
+          return `<li>${x.id === b.item.id ? `<b>${t}</b>` : t}</li>`;
+        }).join('')}</ol>`,
+      botones: [{ texto: 'Dejar como estaba', valor: false, clase: 'secundario' }, { texto: cambia ? 'Cambiar el orden' : 'Guardar igual', valor: true, clase: 'primario' }],
+    });
+    if (r.valor !== true) { estado.borrador = null; render(); return false; }
+  }
+  estado.borrador = null;
+  optimista(b.tabla, b.item.id, { dia: b.dia, hora: b.hora });
+  const feriado = b.dia !== f.dia_previsto && esFeriadoEspecial(b.dia);
+  if (feriado) aviso(feriado, 'info', 4000);
+  return true;
 }
 
 async function agregarActividad() {
@@ -1924,7 +1998,7 @@ const acciones = {
   'borrar-fixture': () => borrarElFixture(),
   'mover-fecha': () => moverLaFecha(),
   'abrir-item': (b) => { estado.abierto = estado.abierto === b.dataset.id ? null : b.dataset.id; render(); },
-  'cerrar-item': () => { estado.abierto = null; render(); },
+  'cerrar-item': async () => { if (await guardarBorrador()) { estado.abierto = null; render(); } },
   'agregar-actividad': () => agregarActividad(),
   'limpiar-sorteo': async () => {
     const ok = await confirmar('¿Borrar los números del sorteo de todos los equipos?', { si: 'Borrar', peligro: true });
@@ -2055,7 +2129,13 @@ function moverDesempate(i, d) {
   guardarConfig({ desempate: lista });
 }
 
-document.addEventListener('click', (e) => {
+document.addEventListener('click', async (e) => {
+  // Si se sale del editor de día y hora sin tocar "Listo", primero se guarda (o se pregunta).
+  const control = e.target.closest('[data-vista], [data-fecha], [data-accion]');
+  if (control && almacen && borradorPendiente() && !['cerrar-item', 'quitar-actividad'].includes(control.dataset.accion)) {
+    e.preventDefault();
+    if (!await guardarBorrador()) return;
+  }
   const v = e.target.closest('[data-vista]');
   if (v) {
     estado.vista = v.dataset.vista;
@@ -2090,6 +2170,11 @@ document.addEventListener('input', (e) => {
   const t = e.target;
   if (t.matches('[data-nuevo-jugador]')) estado.nuevoJugador = t.value;
   if (t.matches('[data-nuevo-ct]')) estado.nuevoCt = t.value;
+  if (t.matches('[data-item][data-campo="dia"], [data-item][data-campo="hora"]')) {
+    const id = t.dataset.item;
+    if (estado.borrador?.id !== id) estado.borrador = { id, tabla: t.dataset.tipo === 'actividad' ? 'actividades' : 'partidos' };
+    estado.borrador[t.dataset.campo] = t.value;
+  }
 });
 
 document.addEventListener('change', async (e) => {
@@ -2109,11 +2194,9 @@ document.addEventListener('change', async (e) => {
   if (t.matches('[data-item]')) {
     const tabla = t.dataset.tipo === 'actividad' ? 'actividades' : 'partidos';
     const campo = t.dataset.campo;
-    let v = t.value;
-    if (campo === 'titulo') { v = normalizarNombre(v); if (!v) return; }
-    if (!v) return;
-    await optimista(tabla, t.dataset.item, { [campo]: v });
-    if (campo === 'dia') { const a = esFeriadoEspecial(v); if (a) aviso(a, 'info', 4000); }
+    if (campo !== 'titulo') return; // día y hora: guardarBorrador()
+    const v = normalizarNombre(t.value);
+    if (v) await optimista(tabla, t.dataset.item, { [campo]: v });
     return;
   }
   if (t.matches('[data-equipo-campo]')) {
@@ -2391,7 +2474,7 @@ async function entrar() {
   protegerSalida(() => {
     if (estado.partido) { estado.partido = null; estado.directo = null; render(); return true; }
     if (estado.equipo) { estado.equipo = null; render(); return true; }
-    if (estado.abierto) { estado.abierto = null; render(); return true; }
+    if (estado.abierto) { acciones['cerrar-item'](); return true; }
     if (estado.vista !== 'resultados') { estado.vista = 'resultados'; render(); scrollTo(0, 0); return true; }
     return false;
   });

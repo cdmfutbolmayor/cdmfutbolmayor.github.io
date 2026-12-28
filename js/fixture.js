@@ -1,7 +1,7 @@
 // Generación del fixture (todos contra todos, método del círculo) y de los días de juego.
 // Puro: devuelve filas listas para guardar, sin tocar la base.
 
-import { cfg, armarCruces, calcularTabla, NOMBRE_RONDA } from './calculos.js';
+import { cfg, armarCruces, calcularTabla, fechasOrdenadas, NOMBRE_RONDA } from './calculos.js';
 import { parseISO, sumarDias, sumarMinutos, hora, esFeriadoEspecial, claveDiaHora } from './util.js';
 
 /**
@@ -207,6 +207,53 @@ export function moverFecha(D, fecha, nuevoDia) {
     partidos: (D.partidos || []).filter(mismos).map((p) => ({ id: p.id, dia: nuevoDia })),
     actividades: (D.actividades || []).filter(mismos).map((a) => ({ id: a.id, dia: nuevoDia })),
   };
+}
+
+/** ¿La fecha ya tiene partidos jugados o en juego? */
+const yaEmpezo = (D, f) => (D.partidos || []).some((p) => p.fecha_id === f.id && (p.estado === 'finalizado' || p.estado === 'en_juego'));
+
+/**
+ * Mover una fecha sin que las fechas queden desordenadas. Las siguientes que quedarían antes (o el mismo día)
+ * pasan al próximo día de juego libre, en cadena; las que ya tienen partidos jugados no se tocan.
+ * Devuelve { anterior, movidas:[{ fecha, dia, partidos, actividades }], jugadas:[fecha] }
+ *   anterior: la fecha previa que impide adelantarla (o null). movidas: la primera es la que se pidió mover.
+ */
+export function moverFechaEnCadena(D, fecha, nuevoDia) {
+  const diaDe = (f) => String(f.dia_previsto).slice(0, 10);
+  const fechas = fechasOrdenadas(D);
+  const pos = fechas.findIndex((f) => f.id === fecha.id);
+  const anterior = nuevoDia < diaDe(fecha)
+    ? fechas.slice(0, pos).reverse().find((f) => diaDe(f) >= nuevoDia) || null
+    : null;
+  const movidas = [{ fecha, dia: nuevoDia, ...moverFecha(D, fecha, nuevoDia) }];
+  const jugadas = [];
+  let piso = nuevoDia;
+  for (const f of fechas.slice(pos + 1)) {
+    if (yaEmpezo(D, f)) {
+      if (diaDe(f) <= nuevoDia) jugadas.push(f);
+      continue;
+    }
+    if (diaDe(f) > piso) { piso = diaDe(f); continue; }
+    piso = siguienteDiaDeJuego(piso, cfg(D).dias_juego);
+    movidas.push({ fecha: f, dia: piso, ...moverFecha(D, f, piso) });
+  }
+  return { anterior, movidas, jugadas };
+}
+
+/**
+ * Cómo queda la fecha si un partido o actividad pasa a ese día y hora.
+ * Devuelve { cambia, juntos, items }: si cambia el orden, con cuáles pasa a coincidir en día y hora, y la lista nueva.
+ */
+export function ordenAlCambiar(D, fecha, id, { dia, hora: h }) {
+  const antes = itemsDeFecha(D, fecha);
+  const cambiar = (xs) => (xs || []).map((x) => (x.id === id ? { ...x, dia, hora: h } : x));
+  const items = itemsDeFecha({ ...D, partidos: cambiar(D.partidos), actividades: cambiar(D.actividades) }, fecha);
+  const clave = (x) => claveDiaHora(x.dia, x.hora);
+  const viejo = antes.find((x) => x.id === id);
+  const juntos = viejo && clave(viejo) !== claveDiaHora(dia, h)
+    ? items.filter((x) => x.id !== id && clave(x) === claveDiaHora(dia, h))
+    : [];
+  return { cambia: antes.some((x, i) => x.id !== items[i].id), juntos, items };
 }
 
 /** Partidos y actividades de una fecha, intercalados por día y hora. */

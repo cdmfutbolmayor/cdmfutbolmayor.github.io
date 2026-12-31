@@ -20,7 +20,7 @@ import {
   libresHTML, selectorFecha, icoTarjeta, textoFinAnticipado, insigniasJugador, leyendaInsignias, INSIGNIAS,
 } from './ui.js';
 import {
-  placaPartido, placaFecha, placaTarjetas, placaTabla, placaGoleadores, placaProxima, placaPlayoff, placaFixture, archivoDePlaca, compartirArchivo, TIPOS_PLACA,
+  placaPartido, placaFecha, placaTarjetas, placaTabla, placaGoleadores, placaProxima, placaPlayoff, placaFixture, archivoDePlaca, compartirArchivos, TIPOS_PLACA,
 } from './placas.js';
 
 const app = document.getElementById('app');
@@ -1731,34 +1731,36 @@ async function guardarSancion(clave, cambios, { reintentar: encolar = true } = {
 // PLACAS
 // ═════════════════════════════════════════════════════════════
 
+/** Arma la placa (o las placas, si `generar` devuelve una lista) y la muestra para compartir. */
 async function mostrarPlaca(generar, nombre, nota = '') {
   aviso('Armando la placa…', 'info', 1200);
-  let cv;
+  let cvs;
   try {
-    cv = await generar();
+    cvs = [await generar()].flat();
   } catch (err) {
     console.warn('[torneo]', err);
     aviso('No se pudo armar la placa. Probá de nuevo.', 'error');
     return;
   }
-  const file = await archivoDePlaca(cv, nombre);
-  const url = URL.createObjectURL(file);
+  const varias = cvs.length > 1;
+  const files = await Promise.all(cvs.map((cv, i) => archivoDePlaca(cv, varias ? `${nombre}-${i + 1}` : nombre)));
+  const urls = files.map((f) => URL.createObjectURL(f));
   const d = document.createElement('dialog');
   d.className = 'dialogo';
   d.innerHTML = `<form method="dialog">
       ${nota ? `<p role="status">${esc(nota)}</p>` : ''}
-      <img src="${url}" alt="Vista previa de la placa" style="width:100%;border-radius:8px;display:block">
-      <div class="dialogo-botones">
+      ${urls.map((u, i) => `<img src="${u}" alt="Vista previa de la placa${varias ? ` ${i + 1} de ${urls.length}` : ''}" style="width:100%;border-radius:8px;display:block">`).join('')}
+      <div class="dialogo-botones fijos">
         <button class="btn secundario" value="cerrar">Cerrar</button>
         <button class="btn primario" type="button" data-compartir>${ICONO.compartir}Compartir</button>
       </div></form>`;
   document.body.appendChild(d);
   d.querySelector('[data-compartir]').addEventListener('click', async () => {
-    const r = await compartirArchivo(file);
-    if (r === 'descargada') aviso('La placa se descargó. Ya la podés mandar por WhatsApp.', 'ok', 4000);
+    const r = await compartirArchivos(files);
+    if (r === 'descargada') aviso(varias ? 'Las placas se descargaron. Ya las podés compartir.' : 'La placa se descargó. Ya la podés mandar por WhatsApp.', 'ok', 4000);
     if (r === 'compartida') d.close();
   });
-  d.addEventListener('close', () => { d.remove(); URL.revokeObjectURL(url); });
+  d.addEventListener('close', () => { d.remove(); urls.forEach((u) => URL.revokeObjectURL(u)); });
   d.showModal();
 }
 

@@ -250,6 +250,8 @@ img.escudo { border: 1px solid var(--borde); }
 .dialogo-cuerpo { display: flex; flex-direction: column; gap: 12px; }
 .dialogo-botones { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
 .dialogo-botones .btn { flex: 1; }
+/* Siempre a la vista, aunque haya que deslizar */
+.dialogo-botones.fijos { position: sticky; bottom: 0; background: #fff; margin: -8px 0 -18px; padding: 8px 0 18px; }
 
 /* ── Panel admin ────────────────────────────────────────── */
 .admin .cabecera { background: var(--admin); padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }

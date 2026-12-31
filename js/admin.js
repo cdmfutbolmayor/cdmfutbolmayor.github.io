@@ -1,5 +1,6 @@
 // Panel admin del torneo.
 import { getDb, MODO, esErrorDeRed } from './db.js';
+import { ADMIN_VERSION } from './config.js';
 import { iniciarDatos } from './datos.js';
 import {
   cfg, calcularTabla, calcularGoleadores, fechasOrdenadas, fechaEnCurso, esReprogramado, libresDeFecha, SIN_IDENTIFICAR,
@@ -157,6 +158,7 @@ function esqueleto() {
     </header>
     ${MODO === 'demo' ? '<div class="banda prueba">Modo de prueba: los datos quedan guardados solo en este navegador.</div>' : ''}
     <main class="contenido" id="contenido"></main>
+    <p class="pie version">Versión ${ADMIN_VERSION}</p>
     <nav class="menu-inferior" aria-label="Secciones del panel">
       ${MENU.filter(([k]) => puedeVer(k)).map(([k, l, i]) => `<button data-vista="${k}">${i}<span>${l}</span></button>`).join('')}
     </nav>`;
@@ -2431,6 +2433,7 @@ function pantallaIngreso(error = '') {
       <button class="btn" type="button" id="olvide" style="border:0;background:transparent;color:var(--azul)">Olvidé mi contraseña</button>
       <div id="zona-instalar">${bloqueInstalar()}</div>
       <a href="../" class="ayuda" style="text-align:center">Ir a la web del torneo</a>
+      <p class="pie">Versión ${ADMIN_VERSION}</p>
     </form>`;
   document.getElementById('olvide').addEventListener('click', olvideClave);
   document.getElementById('login').addEventListener('submit', async (e) => {

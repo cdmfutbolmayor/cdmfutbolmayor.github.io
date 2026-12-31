@@ -11,11 +11,15 @@ import { itemsDeFecha } from './fixture.js';
 import { esc, plural, fechaLarga, hora } from './util.js';
 import { protegerSalida } from './salida.js';
 import { ofrecerInstalar } from './instalar.js';
+import { VERSION } from './config.js';
 import {
   escudo, mapaEquipos, nombreLado, hayPenales, partidoVisible, icoTarjeta,
   filaPartido, filaActividad, selectorFecha, libresHTML, insigniasJugador, leyendaInsignias,
   textoFinAnticipado, icoPelota, textoCuenta, etiquetaCruce, claseLargo,
 } from './ui.js';
+
+const pieVersion = document.getElementById('version');
+if (pieVersion) pieVersion.textContent = `Versión ${VERSION}`; // puede faltar si quedó guardada la página anterior
 
 const PESTANAS = [
   ['partidos', 'Partidos'],

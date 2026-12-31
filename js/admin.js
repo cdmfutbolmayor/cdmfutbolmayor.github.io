@@ -1751,7 +1751,7 @@ async function mostrarPlaca(generar, nombre, nota = '') {
   d.className = 'dialogo';
   d.innerHTML = `<form method="dialog">
       ${nota ? `<p role="status">${esc(nota)}</p>` : ''}
-      ${urls.map((u, i) => `<img src="${u}" alt="Vista previa de la placa${varias ? ` ${i + 1} de ${urls.length}` : ''}" style="width:100%;border-radius:8px;display:block">`).join('')}
+      ${urls.map((u, i) => `<img src="${u}" alt="Vista previa de la placa${varias ? ` ${i + 1} de ${urls.length}` : ''}" class="placa-vista${nota ? ' con-nota' : ''}">`).join('')}
       <div class="dialogo-botones fijos">
         <button class="btn secundario" value="cerrar">Cerrar</button>
         <button class="btn primario" type="button" data-compartir>${ICONO.compartir}Compartir</button>

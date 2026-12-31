@@ -323,6 +323,9 @@ img.escudo { border: 1px solid var(--borde); }
 .orden-item { display: flex; align-items: center; gap: 6px; padding: 4px 4px 4px 10px; background: #f3f5f9; border-radius: 6px; }
 .orden-item span { flex: 1; }
 .placas { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+/* Vista previa: la placa entera (9:16) y los botones a la vista, en cualquier celular */
+.placa-vista { display: block; margin: 0 auto; width: auto; height: auto; max-width: 100%; max-height: calc(90vh - 120px); border-radius: 8px; }
+.placa-vista.con-nota { max-height: calc(90vh - 200px); }
 .placas .btn { font-size: 13px; min-height: 48px; padding: 0 10px; }
 .login { max-width: 380px; margin: 40px auto; padding: 0 16px; display: flex; flex-direction: column; gap: 14px; }
 .login .logo { width: 72px; height: 88px; object-fit: contain; align-self: center; background: #fff; border-radius: 8px; padding: 3px; }
